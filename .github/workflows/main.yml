@@ -12,7 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -q project.zip -d proj
+      - run: |
+          unzip -q project.zip -d proj
+          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' proj/settings.gradle.kts
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -20,7 +22,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: 8.7
-      - run: gradle assembleDebug --no-daemon
+      - run: gradle assembleDebug --no-daemon --max-workers=2
         working-directory: proj
       - name: Publish APK to Releases
         env:
