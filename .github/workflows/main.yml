@@ -15,6 +15,7 @@ jobs:
       - run: |
           unzip -q project.zip -d proj
           sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' proj/settings.gradle.kts
+          printf "\norg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8\n" >> proj/gradle.properties
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
