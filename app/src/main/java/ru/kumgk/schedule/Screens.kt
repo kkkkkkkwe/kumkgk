@@ -72,10 +72,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -232,47 +235,48 @@ private fun HeroNowPanel(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(28.dp))
-            .background(c.heroBg),
+            .clip(RoundedCornerShape(24.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(c.heroBg, c.wedge1),
+                    start = Offset(0f, 0f),
+                    end = Offset(900f, 520f),
+                ),
+            ),
     ) {
-        // 3-band diagonal geometric wedge matching the college banner & PWA hero
+        // Concentric orbital arcs matching the updated kumkgk-web hero
         Canvas(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .width(190.dp)
-                .height(150.dp),
+                .width(260.dp)
+                .height(210.dp),
         ) {
             val w = size.width
             val h = size.height
-            drawPath(
-                path = Path().apply {
-                    moveTo(0f, 0f)
-                    lineTo(w, 0f)
-                    lineTo(w, h)
-                    close()
-                },
-                color = c.wedge1,
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(c.wedge2.copy(alpha = 0.72f), Color.Transparent),
+                    center = Offset(w * 0.98f, h * 0.04f),
+                    radius = w * 0.92f,
+                ),
+                radius = w * 0.92f,
+                center = Offset(w * 0.98f, h * 0.04f),
             )
-            drawPath(
-                path = Path().apply {
-                    moveTo(w * 0.14f, 0f)
-                    lineTo(w, 0f)
-                    lineTo(w, h * 0.86f)
-                    close()
-                },
-                color = c.wedge2,
-            )
-            drawPath(
-                path = Path().apply {
-                    moveTo(w * 0.28f, 0f)
-                    lineTo(w, 0f)
-                    lineTo(w, h * 0.72f)
-                    close()
-                },
-                color = c.wedge3,
-            )
+            val cx = w * 0.62f
+            val cy = h * 0.44f
+            for (i in 0 until 16) {
+                val rx = (54f + i * 6.2f) * density
+                val ry = (22f + i * 3.5f) * density
+                rotate(degrees = -58f + i * 2f, pivot = Offset(cx, cy)) {
+                    drawOval(
+                        color = c.grad3.copy(alpha = 0.28f),
+                        topLeft = Offset(cx - rx, cy - ry),
+                        size = Size(rx * 2f, ry * 2f),
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                }
+            }
         }
-
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -291,13 +295,21 @@ private fun HeroNowPanel(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(end = 12.dp),
                 )
-                Text(
-                    text = clockStr,
-                    fontFamily = ManropeFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                    color = Color(0xFF0B1A33),
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0x6605142E))
+                        .border(1.dp, Color(0x38FFFFFF), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = clockStr,
+                        fontFamily = ManropeFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = Color(0xFFF4F8FF),
+                    )
+                }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -348,7 +360,9 @@ private fun HeroNowPanel(
             }
 
             if (focusLabel != null && focusTitle != null) {
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(16.dp))
+                HorizontalDivider(color = Color(0x38FFFFFF), thickness = 1.dp)
+                Spacer(Modifier.height(14.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

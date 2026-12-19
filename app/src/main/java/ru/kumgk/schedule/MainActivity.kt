@@ -63,6 +63,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -146,6 +147,7 @@ enum class AppTab(val label: String, val icon: ImageVector) {
     GROUPS("Группы", Icons.Rounded.Groups),
     DIRECTORY("Поиск", Icons.Rounded.Search),
     BELLS("Звонки", Icons.Rounded.Schedule),
+    AI("ИИ", Icons.Rounded.AutoAwesome),
 }
 
 class MainActivity : ComponentActivity() {
@@ -794,6 +796,69 @@ fun KgkApp(ctx: Context) {
                                 schedule = schedule,
                                 nowMillis = nowMillis,
                             )
+                            AppTab.AI -> {
+                                val aiEntity = if (userRole == UserRole.TEACHER) selectedTeacher.orEmpty() else activeGroupName
+                                val aiContext = remember(schedule, userRole, aiEntity, nowMillis) {
+                                    val sc = schedule
+                                    if (sc == null) {
+                                        "Расписание ещё не загружено."
+                                    } else {
+                                        val isTeacher = userRole == UserRole.TEACHER
+                                        val slots = if (isTeacher) {
+                                            ScheduleHelpers.buildTeacherSlots(sc, aiEntity)
+                                        } else {
+                                            sc.groups[aiEntity].orEmpty()
+                                        }
+                                        val lessons = slots.filter { !it.isEmpty }
+                                        val nowTime = java.time.Instant.ofEpochMilli(nowMillis)
+                                            .atZone(java.time.ZoneId.systemDefault())
+                                            .toLocalTime()
+                                        val clock = "%02d:%02d".format(nowTime.hour, nowTime.minute)
+                                        val lines = mutableListOf(
+                                            "Дата: ${sc.dateText} (${sc.weekdayText}), текущее время: $clock.",
+                                            if (isTeacher) "Роль: преподаватель $aiEntity." else "Роль: студент, группа $aiEntity.",
+                                        )
+                                        if (lessons.isEmpty()) {
+                                            lines.add("В этот день занятий нет.")
+                                        } else {
+                                            lines.add("Пары:")
+                                            for (l in lessons) {
+                                                val meta = if (isTeacher) {
+                                                    listOf(l.groups.joinToString(", "), l.rawRoom).filter { it.isNotBlank() }.joinToString(" · ")
+                                                } else {
+                                                    listOf(l.teachers.joinToString(", "), l.rawRoom).filter { it.isNotBlank() }.joinToString(" · ")
+                                                }
+                                                val suffix = if (meta.isNotBlank()) " — $meta" else ""
+                                                lines.add("- ${ScheduleHelpers.formatPairTitle(l.pairNumber, l.label)} (${l.timeSpan}): ${l.title}$suffix")
+                                            }
+                                        }
+                                        val nowMins = nowTime.hour * 60 + nowTime.minute
+                                        val nowPair = lessons.firstOrNull { l ->
+                                            val sp = ScheduleHelpers.parseSpanMinutes(l.timeSpan)
+                                            sp != null && nowMins in sp.first until sp.second
+                                        }?.pairNumber ?: lessons.firstOrNull { l ->
+                                            val sp = ScheduleHelpers.parseSpanMinutes(l.timeSpan)
+                                            sp != null && nowMins < sp.first
+                                        }?.pairNumber ?: sc.bells.firstOrNull { b ->
+                                            val sp = ScheduleHelpers.parseSpanMinutes(b.timeSpan)
+                                            sp != null && nowMins in sp.first until sp.second
+                                        }?.pairNumber ?: sc.bells.firstOrNull()?.pairNumber ?: 1
+                                        val free = ScheduleHelpers.findFreeRooms(sc, nowPair)
+                                        if (free.isNotEmpty()) {
+                                            val roomList = free.take(18).joinToString(", ") { (r, b) ->
+                                                listOf(r, b).filter { it.isNotBlank() }.joinToString(" ")
+                                            }
+                                            lines.add("Свободные кабинеты на ${ScheduleHelpers.formatPairTitle(nowPair)} (${free.size}): $roomList.")
+                                        }
+                                        lines.joinToString("\n").take(5800)
+                                    }
+                                }
+                                AiScreen(
+                                    ctx = ctx,
+                                    scheduleContext = aiContext,
+                                    entityLabel = aiEntity,
+                                )
+                            }
                         }
                     }
                 }
@@ -817,7 +882,7 @@ fun KgkApp(ctx: Context) {
                 ) {
                     Row(
                         modifier = Modifier.padding(6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         AppTab.values().forEach { tab ->
                             val selected = activeTab == tab
@@ -834,7 +899,7 @@ fun KgkApp(ctx: Context) {
                                             scope.launch { scheduleListState.animateScrollToItem(0) }
                                         }
                                     }
-                                    .padding(vertical = 6.dp),
+                                    .padding(vertical = 6.dp, horizontal = 2.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
                             ) {
@@ -847,7 +912,7 @@ fun KgkApp(ctx: Context) {
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = tab.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                                     color = tint,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1419,6 +1484,7 @@ private fun TeacherNoticeDialog(
     }
     var text by remember { mutableStateOf("Сегодня пары не будет.") }
     var sending by remember { mutableStateOf(false) }
+    var aiBusy by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf("") }
 
     fun send() {
@@ -1509,12 +1575,52 @@ private fun TeacherNoticeDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Text(
-                    text = "${text.length}/280",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.textSecondary,
-                    modifier = Modifier.align(Alignment.End),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = c.accentSoft,
+                        modifier = Modifier.clickable(enabled = !aiBusy && !sending) {
+                            scope.launch {
+                                aiBusy = true
+                                errorMsg = ""
+                                val res = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    AiClient.ask(
+                                        mode = "notice",
+                                        message = "Составь короткое вежливое сообщение группе $group по ${ScheduleHelpers.formatPairTitle(pairNumber)}. Черновик преподавателя: ${text.trim().ifEmpty { "Сегодня занятие переносится." }}",
+                                    )
+                                }
+                                aiBusy = false
+                                res.onSuccess { reply ->
+                                    text = reply.take(280)
+                                }.onFailure { err ->
+                                    errorMsg = err.message ?: "Не удалось обратиться к ИИ."
+                                }
+                            }
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, null, tint = c.accent, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                if (aiBusy) "Пишем…" else "Улучшить с ИИ",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.accent,
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${text.length}/280",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.textSecondary,
+                    )
+                }
 
                 if (errorMsg.isNotEmpty()) {
                     Text(errorMsg, style = MaterialTheme.typography.bodySmall, color = c.alert)

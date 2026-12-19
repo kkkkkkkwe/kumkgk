@@ -1413,4 +1413,73 @@ object TeacherAuthClient {
     }
 }
 
+object AiClient {
+    private const val BASE_URL = "https://kumkgk-web.vercel.app"
+
+    fun ask(
+        mode: String,
+        message: String,
+        scheduleContext: String? = null,
+        history: List<Pair<String, String>> = emptyList(),
+        imageBase64: String? = null,
+        imageMimeType: String? = null,
+    ): Result<String> {
+        val url = URL("$BASE_URL/api/ai")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 15000
+            readTimeout = 45000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("X-KGK-Client", "android")
+        }
+        return try {
+            val payload = org.json.JSONObject()
+                .put("mode", mode)
+                .put("message", message)
+            if (!scheduleContext.isNullOrBlank()) {
+                payload.put("scheduleContext", scheduleContext.take(5800))
+            }
+            if (history.isNotEmpty()) {
+                val arr = org.json.JSONArray()
+                for ((role, text) in history.takeLast(6)) {
+                    arr.put(
+                        org.json.JSONObject()
+                            .put("role", role)
+                            .put("text", text.take(4000)),
+                    )
+                }
+                payload.put("history", arr)
+            }
+            if (!imageBase64.isNullOrBlank() && !imageMimeType.isNullOrBlank()) {
+                payload.put(
+                    "image",
+                    org.json.JSONObject()
+                        .put("mimeType", imageMimeType)
+                        .put("data", imageBase64),
+                )
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val json = runCatching { org.json.JSONObject(body) }.getOrNull()
+            if (code in 200..299) {
+                val reply = json?.optString("reply", "").orEmpty().trim()
+                if (reply.isNotEmpty()) Result.success(reply)
+                else Result.failure(IOException("Пустой ответ от ИИ."))
+            } else {
+                val err = json?.optString("error", "").orEmpty()
+                    .ifBlank { "Ошибка ИИ-сервера (HTTP $code)." }
+                Result.failure(IOException(err))
+            }
+        } catch (e: Exception) {
+            Result.failure(IOException("Нет связи с ИИ-сервером: ${e.message ?: "проверьте интернет"}"))
+        } finally {
+            conn.disconnect()
+        }
+    }
+}
+
 
