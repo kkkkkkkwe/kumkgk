@@ -1,7 +1,7 @@
 name: Build and verify Android
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/kgk-android-schedule-20261221']
   pull_request:
   workflow_dispatch:
 
