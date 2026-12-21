@@ -811,11 +811,13 @@ fun KgkApp(ctx: Context) {
                                 nowMillis = nowMillis,
                             )
                             AppTab.AI -> {
-                                val aiEntity = if (userRole == UserRole.TEACHER) selectedTeacher.orEmpty() else activeGroupName
+                                val aiEntity = (if (userRole == UserRole.TEACHER) selectedTeacher else activeGroupName).orEmpty()
                                 val aiContext = remember(schedule, userRole, aiEntity, nowMillis) {
                                     val sc = schedule
                                     if (sc == null) {
                                         "Расписание ещё не загружено."
+                                    } else if (aiEntity.isBlank()) {
+                                        "Группа или преподаватель не выбраны."
                                     } else {
                                         val isTeacher = userRole == UserRole.TEACHER
                                         val slots = if (isTeacher) {

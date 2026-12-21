@@ -83,29 +83,33 @@ data class KgkColors(
     val isDark: Boolean,
 )
 
+private data class WedgeTones(val w1: Color, val w2: Color, val w3: Color, val g1: Color, val g2: Color, val g3: Color)
+private data class LightTones(val bg: Color, val soft: Color, val line: Color, val green: Color, val greenSoft: Color, val hero: Color)
+private data class DarkTones(val bg: Color, val card: Color, val soft: Color, val line: Color, val green: Color, val greenSoft: Color, val hero: Color)
+
 private fun paletteColors(palette: AppPalette, dark: Boolean): KgkColors {
     val (w1, w2, w3, g1, g2, g3) = when (palette) {
-        AppPalette.BLUE -> listOf(
+        AppPalette.BLUE -> WedgeTones(
             Color(0xFF05438F), Color(0xFF0A6CC2), Color(0xFF35C3F3),
             Color(0xFF1F7AE0), Color(0xFF35C3F3), Color(0xFFA8ECFF),
         )
-        AppPalette.TURQUOISE -> listOf(
+        AppPalette.TURQUOISE -> WedgeTones(
             Color(0xFF04606E), Color(0xFF0B8F98), Color(0xFF4FE0D6),
             Color(0xFF0FA3B1), Color(0xFF3EE6C4), Color(0xFFB8FFF0),
         )
-        AppPalette.EMERALD -> listOf(
+        AppPalette.EMERALD -> WedgeTones(
             Color(0xFF14603A), Color(0xFF23894F), Color(0xFF6EE79A),
             Color(0xFF1FA85C), Color(0xFF7BE36A), Color(0xFFE0FF9A),
         )
-        AppPalette.VIOLET -> listOf(
+        AppPalette.VIOLET -> WedgeTones(
             Color(0xFF3D248F), Color(0xFF6A45D6), Color(0xFFBDA6FF),
             Color(0xFF6C5CFF), Color(0xFFB36BFF), Color(0xFFFFB3F0),
         )
-        AppPalette.SUNSET -> listOf(
+        AppPalette.SUNSET -> WedgeTones(
             Color(0xFF8F2D4A), Color(0xFFE0603A), Color(0xFFFFC163),
             Color(0xFFFF4F7B), Color(0xFFFF8A3D), Color(0xFFFFD65C),
         )
-        AppPalette.RASPBERRY -> listOf(
+        AppPalette.RASPBERRY -> WedgeTones(
             Color(0xFF7D1650), Color(0xFFC42A73), Color(0xFFFF9CC8),
             Color(0xFFE0287D), Color(0xFFFF6FAE), Color(0xFFFFC4E1),
         )
@@ -113,12 +117,12 @@ private fun paletteColors(palette: AppPalette, dark: Boolean): KgkColors {
 
     return if (!dark) {
         val (bg, soft, line, green, greenSoft, hero) = when (palette) {
-            AppPalette.BLUE -> listOf(Color(0xFFEAF0F6), Color(0xFFD9E3ED), Color(0xFFC8D5E2), Color(0xFF0A62B5), Color(0xFFDFEBF5), Color(0xFF16294A))
-            AppPalette.TURQUOISE -> listOf(Color(0xFFEAF0F3), Color(0xFFD9E4E8), Color(0xFFC6D6DC), Color(0xFF00707A), Color(0xFFDEECEE), Color(0xFF0E3138))
-            AppPalette.EMERALD -> listOf(Color(0xFFEBF0F0), Color(0xFFDBE5E3), Color(0xFFC9D7D6), Color(0xFF197342), Color(0xFFE1EDE6), Color(0xFF12291D))
-            AppPalette.VIOLET -> listOf(Color(0xFFEFEDF7), Color(0xFFE1DFEF), Color(0xFFD1D0E5), Color(0xFF6236C9), Color(0xFFEBE5F8), Color(0xFF221A48))
-            AppPalette.SUNSET -> listOf(Color(0xFFF3EEED), Color(0xFFE9E1DE), Color(0xFFDAD2D0), Color(0xFFB3470F), Color(0xFFF5E7E0), Color(0xFF3A1D24))
-            AppPalette.RASPBERRY -> listOf(Color(0xFFF2ECF1), Color(0xFFE8DDE6), Color(0xFFDACDD9), Color(0xFFAD1D62), Color(0xFFF4E2EB), Color(0xFF38142C))
+            AppPalette.BLUE -> LightTones(Color(0xFFEAF0F6), Color(0xFFD9E3ED), Color(0xFFC8D5E2), Color(0xFF0A62B5), Color(0xFFDFEBF5), Color(0xFF16294A))
+            AppPalette.TURQUOISE -> LightTones(Color(0xFFEAF0F3), Color(0xFFD9E4E8), Color(0xFFC6D6DC), Color(0xFF00707A), Color(0xFFDEECEE), Color(0xFF0E3138))
+            AppPalette.EMERALD -> LightTones(Color(0xFFEBF0F0), Color(0xFFDBE5E3), Color(0xFFC9D7D6), Color(0xFF197342), Color(0xFFE1EDE6), Color(0xFF12291D))
+            AppPalette.VIOLET -> LightTones(Color(0xFFEFEDF7), Color(0xFFE1DFEF), Color(0xFFD1D0E5), Color(0xFF6236C9), Color(0xFFEBE5F8), Color(0xFF221A48))
+            AppPalette.SUNSET -> LightTones(Color(0xFFF3EEED), Color(0xFFE9E1DE), Color(0xFFDAD2D0), Color(0xFFB3470F), Color(0xFFF5E7E0), Color(0xFF3A1D24))
+            AppPalette.RASPBERRY -> LightTones(Color(0xFFF2ECF1), Color(0xFFE8DDE6), Color(0xFFDACDD9), Color(0xFFAD1D62), Color(0xFFF4E2EB), Color(0xFF38142C))
         }
         val ink = Color(0xFF14223C)
         val mute = Color(0xFF52607A)
@@ -152,12 +156,12 @@ private fun paletteColors(palette: AppPalette, dark: Boolean): KgkColors {
         )
     } else {
         val (bg, card, soft, line, green, greenSoft, hero) = when (palette) {
-            AppPalette.BLUE -> listOf(Color(0xFF0C131B), Color(0xFF17222F), Color(0xFF213043), Color(0xFF2C3D51), Color(0xFF4FB4F5), Color(0xFF1E374E), Color(0xFF162541))
-            AppPalette.TURQUOISE -> listOf(Color(0xFF0B141A), Color(0xFF16232E), Color(0xFF203340), Color(0xFF2A404E), Color(0xFF3FD5D0), Color(0xFF1B3E46), Color(0xFF102B34))
-            AppPalette.EMERALD -> listOf(Color(0xFF0C1417), Color(0xFF18232A), Color(0xFF22333A), Color(0xFF2E4046), Color(0xFF5FD089), Color(0xFF213D38), Color(0xFF12251F))
-            AppPalette.VIOLET -> listOf(Color(0xFF10121B), Color(0xFF1C2030), Color(0xFF292F43), Color(0xFF363B52), Color(0xFFB39CFF), Color(0xFF323250), Color(0xFF1E1A40))
-            AppPalette.SUNSET -> listOf(Color(0xFF131215), Color(0xFF202128), Color(0xFF2F2F37), Color(0xFF3E3B43), Color(0xFFFFA066), Color(0xFF413331), Color(0xFF301C24))
-            AppPalette.RASPBERRY -> listOf(Color(0xFF131119), Color(0xFF201F2C), Color(0xFF2F2D3E), Color(0xFF3E384B), Color(0xFFFF85B8), Color(0xFF412E42), Color(0xFF2F162A))
+            AppPalette.BLUE -> DarkTones(Color(0xFF0C131B), Color(0xFF17222F), Color(0xFF213043), Color(0xFF2C3D51), Color(0xFF4FB4F5), Color(0xFF1E374E), Color(0xFF162541))
+            AppPalette.TURQUOISE -> DarkTones(Color(0xFF0B141A), Color(0xFF16232E), Color(0xFF203340), Color(0xFF2A404E), Color(0xFF3FD5D0), Color(0xFF1B3E46), Color(0xFF102B34))
+            AppPalette.EMERALD -> DarkTones(Color(0xFF0C1417), Color(0xFF18232A), Color(0xFF22333A), Color(0xFF2E4046), Color(0xFF5FD089), Color(0xFF213D38), Color(0xFF12251F))
+            AppPalette.VIOLET -> DarkTones(Color(0xFF10121B), Color(0xFF1C2030), Color(0xFF292F43), Color(0xFF363B52), Color(0xFFB39CFF), Color(0xFF323250), Color(0xFF1E1A40))
+            AppPalette.SUNSET -> DarkTones(Color(0xFF131215), Color(0xFF202128), Color(0xFF2F2F37), Color(0xFF3E3B43), Color(0xFFFFA066), Color(0xFF413331), Color(0xFF301C24))
+            AppPalette.RASPBERRY -> DarkTones(Color(0xFF131119), Color(0xFF201F2C), Color(0xFF2F2D3E), Color(0xFF3E384B), Color(0xFFFF85B8), Color(0xFF412E42), Color(0xFF2F162A))
         }
         val ink = Color(0xFFEAF1FB)
         val mute = Color(0xFF95A5C0)
