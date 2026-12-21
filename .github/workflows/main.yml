@@ -1,33 +1,42 @@
-name: Build APK
+name: Build and verify Android
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          unzip -q project.zip -d proj
-          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' proj/settings.gradle.kts
-          printf "\norg.gradle.jvmargs=-Xmx3072m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8\n" >> proj/gradle.properties
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v3
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.7
-      - run: gradle assembleDebug --no-daemon --max-workers=2
-        working-directory: proj
-      - name: Publish APK to Releases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          gradle-version: '8.7'
+      - name: Test and build tracked sources
+        run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --max-workers=2
+      - name: Verify the binary matches tracked app metadata
+        shell: bash
         run: |
-          cp proj/app/build/outputs/apk/debug/app-debug.apk KumGK.apk
-          gh release create "v1.0.${{ github.run_number }}" KumGK.apk --title "KumGK #${{ github.run_number }}" --notes "Готовый APK"
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          manifest="$("$aapt" dump badging "$apk" | sed -n '1p')"
+          id="$(sed -n 's/^ *applicationId = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
+          code="$(sed -n 's/^ *versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts)"
+          name="$(sed -n 's/^ *versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
+          test -n "$id" && test -n "$code" && test -n "$name"
+          [[ "$manifest" == *"name='$id'"* && "$manifest" == *"versionCode='$code'"* && "$manifest" == *"versionName='$name'"* ]]
+      - name: Keep the exact tested debug APK (not a public release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KumGK-debug-${{ github.sha }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

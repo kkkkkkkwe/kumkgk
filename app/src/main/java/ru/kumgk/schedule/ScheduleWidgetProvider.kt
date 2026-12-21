@@ -132,11 +132,11 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             val rawSlots = if (role == UserRole.TEACHER) {
                 ScheduleHelpers.buildTeacherSlots(schedule, entity)
             } else {
-                schedule.groups[entity].orEmpty()
+                schedule.groups[entity]
             }
-            val activeSlots = rawSlots.filter { !it.isEmpty }
-            val today = LocalDate.now()
-            val nowTime = LocalTime.now()
+            val activeSlots = rawSlots.orEmpty().filter { !it.isEmpty }
+            val today = LocalDate.now(Parser.collegeZone)
+            val nowTime = LocalTime.now(Parser.collegeZone)
             val liveStatus = ScheduleHelpers.computeLiveStatus(schedule, rawSlots, today, nowTime)
 
             views.setTextViewText(
@@ -209,7 +209,7 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 views.setTextColor(R.id.widget_status, statusColor)
                 views.setTextViewText(
                     R.id.widget_title,
-                    if (activeSlots.isEmpty()) "Пар по расписанию нет" else liveStatus.sublabel,
+                    if (activeSlots.isEmpty()) "В обычном расписании пар не указано" else liveStatus.sublabel,
                 )
                 views.setTextViewText(R.id.widget_room, "")
                 views.setTextViewText(R.id.widget_time, "")

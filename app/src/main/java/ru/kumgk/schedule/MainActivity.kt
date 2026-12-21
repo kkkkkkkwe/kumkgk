@@ -205,17 +205,8 @@ fun KgkApp(ctx: Context) {
         )
     }
     var fetchedAtMs by remember { mutableLongStateOf(prefs.getLong("at", 0L)) }
-    var schedule by remember {
-        mutableStateOf<Schedule?>(
-            prefs.getString("html", null)?.let { cachedHtml ->
-                try {
-                    Parser.parse(cachedHtml).takeIf { it.groups.isNotEmpty() }
-                } catch (_: Exception) {
-                    null
-                }
-            },
-        )
-    }
+    var publication by remember { mutableStateOf<List<Schedule>>(emptyList()) }
+    var selectedDate by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
 
     var activeTab by remember { mutableStateOf(AppTab.SCHEDULE) }
     var loading by remember { mutableStateOf(false) }
@@ -230,6 +221,11 @@ fun KgkApp(ctx: Context) {
     var directoryQuery by remember { mutableStateOf("") }
     var directoryFilter by remember { mutableStateOf(DirFilter.ALL) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val collegeToday = java.time.Instant.ofEpochMilli(nowMillis).atZone(Parser.collegeZone).toLocalDate()
+    val schedule = remember(publication, selectedDate, collegeToday) {
+        publication.firstOrNull { it.date?.toString() == selectedDate } ?: Parser.selectDay(publication, collegeToday)
+    }
+
 
     var notifyEnabled by remember { mutableStateOf(ScheduleNotifier.isEnabled(ctx)) }
     var notifyHint by remember { mutableStateOf("") }
@@ -381,12 +377,16 @@ fun KgkApp(ctx: Context) {
     }
 
     fun loadSchedule() {
+        if (loading) return
+        loading = true
         scope.launch {
-            loading = true
+            var receivedPage = false
             try {
                 val html = withContext(Dispatchers.IO) { Net.fetch() }
-                val parsed = withContext(Dispatchers.Default) { Parser.parse(html) }
-                if (parsed.groups.isEmpty()) throw IllegalStateException("Расписание пустое")
+                receivedPage = true
+                val days = withContext(Dispatchers.Default) { Parser.parseDays(html) }
+                val parsed = Parser.selectDay(days) ?: throw IllegalStateException("Нет датированного расписания")
+
                 val ts = System.currentTimeMillis()
                 val newDateStr = parsed.date?.toString().orEmpty()
                 val prevSeenDate = prefs.getString("last_seen_date", null)
@@ -397,7 +397,7 @@ fun KgkApp(ctx: Context) {
                 if (newDateStr.isNotEmpty()) {
                     prefs.edit().putString("last_seen_date", newDateStr).apply()
                 }
-                schedule = parsed
+                publication = days
                 fetchedAtMs = ts
                 isOffline = false
                 statusMessage = ""
@@ -409,20 +409,14 @@ fun KgkApp(ctx: Context) {
                 ScheduleWidgetProvider.updateAllWidgets(ctx)
             } catch (_: Exception) {
                 val cached = prefs.getString("html", null)
-                if (cached != null) {
-                    if (schedule == null) {
-                        schedule = withContext(Dispatchers.Default) { Parser.parse(cached) }
-                    }
-                    isOffline = true
-                    val stamp = ScheduleHelpers.formatTimestamp(prefs.getLong("at", 0L))
-                    statusMessage = if (stamp.isNotEmpty()) {
-                        "Нет связи с kumgk.ru · показана сохранённая копия ($stamp)"
-                    } else {
-                        "Нет связи с kumgk.ru · показана сохранённая копия"
-                    }
-                } else {
-                    isOffline = true
-                    statusMessage = "Не удалось загрузить расписание. Проверьте подключение к интернету."
+                if (publication.isEmpty() && cached != null) {
+                    publication = withContext(Dispatchers.Default) { runCatching { Parser.parseDays(cached) }.getOrDefault(emptyList()) }
+                }
+                isOffline = !receivedPage
+                val why = if (receivedPage) "На странице колледжа не удалось разобрать расписание" else "Не удалось связаться с kumgk.ru"
+                val stamp = ScheduleHelpers.formatTimestamp(prefs.getLong("at", 0L))
+                statusMessage = if (publication.isEmpty()) "$why. Попробуйте обновить позже." else {
+                    "$why · показана сохранённая копия" + if (stamp.isBlank()) "" else " ($stamp)"
                 }
             } finally {
                 loading = false
@@ -431,6 +425,12 @@ fun KgkApp(ctx: Context) {
     }
 
     LaunchedEffect(Unit) {
+        val cached = prefs.getString("html", null)
+        if (cached != null) {
+            publication = withContext(Dispatchers.Default) { runCatching { Parser.parseDays(cached) }.getOrDefault(emptyList()) }
+            if (publication.isNotEmpty()) statusMessage = "Сохранённая копия · проверяем обновления"
+        }
+        loadSchedule()
         customBgBitmap = withContext(Dispatchers.IO) {
             CustomBackgroundStore.loadBitmap(ctx)
         }
@@ -448,7 +448,6 @@ fun KgkApp(ctx: Context) {
             ScheduleNotifier.ensureChannel(ctx)
             ScheduleNotifier.schedulePeriodicSync(ctx)
         }
-        loadSchedule()
     }
 
     LaunchedEffect(Unit) {
@@ -497,7 +496,7 @@ fun KgkApp(ctx: Context) {
         val diffDateKey = schedule?.date?.toString() ?: schedule?.dateText.orEmpty().ifEmpty { "nodate" }
         val scheduleDiffResult = remember(schedule, userRole, activeEntity, diffRefreshTick) {
             val sch = schedule
-            if (sch == null || activeEntity.isEmpty()) {
+            if (sch == null || activeEntity.isEmpty() || (userRole == UserRole.STUDENT && !sch.groups.containsKey(activeEntity))) {
                 ScheduleDiffResult()
             } else {
                 val slots = if (userRole == UserRole.TEACHER) {
@@ -689,6 +688,21 @@ fun KgkApp(ctx: Context) {
                             }
                         }
 
+                        if (activeTab == AppTab.SCHEDULE && publication.size > 1) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                publication.forEach { day ->
+                                    val d = day.date
+                                    if (d != null) FilterChipButton(
+                                        label = "${d.dayOfMonth}.${d.monthValue.toString().padStart(2, '0')}",
+                                        selected = schedule?.date == d,
+                                        onClick = { selectedDate = d.toString() },
+                                    )
+                                }
+                            }
+                        }
                         if (loading && schedule != null) {
                             LinearProgressIndicator(
                                 modifier = Modifier
@@ -811,7 +825,7 @@ fun KgkApp(ctx: Context) {
                                         }
                                         val lessons = slots.filter { !it.isEmpty }
                                         val nowTime = java.time.Instant.ofEpochMilli(nowMillis)
-                                            .atZone(java.time.ZoneId.systemDefault())
+                                            .atZone(Parser.collegeZone)
                                             .toLocalTime()
                                         val clock = "%02d:%02d".format(nowTime.hour, nowTime.minute)
                                         val lines = mutableListOf(
@@ -819,7 +833,7 @@ fun KgkApp(ctx: Context) {
                                             if (isTeacher) "Роль: преподаватель $aiEntity." else "Роль: студент, группа $aiEntity.",
                                         )
                                         if (lessons.isEmpty()) {
-                                            lines.add("В этот день занятий нет.")
+                                            lines.add("В обычном расписании пар не указано. Это не подтверждает выходной: экзамены и практика публикуются отдельно. Сессия: ${Parser.SESSION_URL}")
                                         } else {
                                             lines.add("Пары:")
                                             for (l in lessons) {
@@ -848,7 +862,7 @@ fun KgkApp(ctx: Context) {
                                             val roomList = free.take(18).joinToString(", ") { (r, b) ->
                                                 listOf(r, b).filter { it.isNotBlank() }.joinToString(" ")
                                             }
-                                            lines.add("Свободные кабинеты на ${ScheduleHelpers.formatPairTitle(nowPair)} (${free.size}): $roomList.")
+                                            lines.add("Кабинеты без указанной обычной пары (действительная занятость неизвестна) на ${ScheduleHelpers.formatPairTitle(nowPair)} (${free.size}): $roomList.")
                                         }
                                         lines.joinToString("\n").take(5800)
                                     }
@@ -1036,12 +1050,16 @@ fun KgkApp(ctx: Context) {
             }
 
             val currentNoticeTarget = noticeTarget
-            if (currentNoticeTarget != null) {
+            val canSendToday = schedule?.date == collegeToday && !isOffline && !loading && statusMessage.isEmpty() && teacherSession != null
+            LaunchedEffect(canSendToday) { if (!canSendToday) noticeTarget = null }
+            if (currentNoticeTarget != null && canSendToday) {
                 TeacherNoticeDialog(
                     group = currentNoticeTarget.first,
                     pairNumber = currentNoticeTarget.second,
                     onSend = { msg ->
-                        withContext(Dispatchers.IO) {
+                        if (schedule?.date != java.time.LocalDate.now(Parser.collegeZone)) {
+                            Result.failure(IllegalStateException("День изменился. Обновите расписание."))
+                        } else withContext(Dispatchers.IO) {
                             TeacherAuthClient.sendAnnouncement(
                                 ctx = ctx,
                                 group = currentNoticeTarget.first,
@@ -1961,6 +1979,7 @@ private fun GroupPickerSheetContent(
     onToggleFavoriteGroup: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val c = LocalKgkColors.current
     var pickerRole by remember(initialRole, teacherSession) {
         mutableStateOf(if (initialRole == UserRole.TEACHER && teacherSession != null) UserRole.TEACHER else UserRole.STUDENT)
@@ -2161,11 +2180,12 @@ private fun GroupPickerSheetContent(
                 if (filteredGroups.isEmpty()) {
                     item(key = "sheet_empty") {
                         Text(
-                            text = "Группа не найдена.",
+                            text = "В обычном расписании по запросу нет групп. Проверьте сессию или практику.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.textSecondary,
                             modifier = Modifier.padding(vertical = 8.dp),
                         )
+                        androidx.compose.material3.TextButton(onClick = { uriHandler.openUri(Parser.SESSION_URL) }) { Text("Расписание сессии") }
                     }
                 } else {
                     items(filteredGroups, key = { "sheet_$it" }) { g ->

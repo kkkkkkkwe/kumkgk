@@ -122,10 +122,6 @@ object Parser {
         "июля", "августа", "сентября", "октября", "ноября", "декабря",
     )
 
-    private val dateRe = Regex(
-        """на\s+(\d{1,2})\s+([а-яё]+)\s+(\d{4})(?:\s*г\.?)?(?:\s+([а-яё]+))?""",
-        RegexOption.IGNORE_CASE,
-    )
     private val pairHeaderRe = Regex("""(\d+)\s*пара""", RegexOption.IGNORE_CASE)
     private val rangeRe = Regex("""(\d{1,2})[.:]\s*(\d{2})\s*[-–—]\s*(\d{1,2})[.:]\s*(\d{2})""")
     private val buildingRe = Regex("""корп(?:ус)?\.?\s*(\d+)""", RegexOption.IGNORE_CASE)
@@ -296,45 +292,85 @@ object Parser {
         return result
     }
 
-    fun parse(html: String): Schedule {
+    val collegeZone: ZoneId = ZoneId.of("Asia/Yekaterinburg")
+    const val SESSION_URL = "https://kumgk.ru/raspisanie-zanyatij/raspisanie-sessii"
+
+    private val datedLabel = Regex("""(?<![0-9])([0-9]{1,2})\s+([а-яё]+)\s+([0-9]{4})(?![0-9])""", RegexOption.IGNORE_CASE)
+
+    private fun readDate(text: String): LocalDate? {
+        val match = datedLabel.find(text.replace('\u00a0', ' ')) ?: return null
+        val month = months.indexOf(match.groupValues[2].lowercase()) + 1
+        return runCatching { LocalDate.of(match.groupValues[3].toInt(), month, match.groupValues[1].toInt()) }.getOrNull()
+    }
+
+    /** Parse publication boundaries before grouping: the same group may occur on five different dates. */
+    fun parseDays(html: String): List<Schedule> {
         val doc = Jsoup.parse(html)
-        val bodyText = doc.body().text().replace('\u00A0', ' ').replace(Regex("""\s+"""), " ")
-
-        var date: LocalDate? = null
-        var dateText = ""
-        var weekdayText = ""
-
-        val m = dateRe.find(bodyText)
-        if (m != null) {
-            val day = m.groupValues[1].toIntOrNull()
-            val monthName = m.groupValues[2].lowercase()
-            val year = m.groupValues[3].toIntOrNull()
-            val mi = months.indexOf(monthName)
-            if (day != null && year != null && mi >= 0) {
-                try {
-                    date = LocalDate.of(year, mi + 1, day)
-                    weekdayText = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale("ru"))
-                } catch (_: Exception) {
+        val days = linkedMapOf<LocalDate, Schedule>()
+        // Only headings adjacent to a schedule table establish its outside date; never use dates from navigation/footer.
+        fun adjacentDate(table: Element): LocalDate? {
+            var node: Element? = table
+            repeat(3) {
+                val current = node ?: return null
+                for (prev in current.previousElementSiblings()) {
+                    if (prev.tagName() == "table" || prev.selectFirst("table") != null) return null
+                    val text = prev.text()
+                    if (text.isBlank()) continue
+                    if (text.length <= 180) readDate(text)?.let { return it }
+                    if (text.length > 180) return null
+                }
+                node = current.parent()
+            }
+            return null
+        }
+        for (table in doc.select("table")) {
+            val rows = table.select("tr").toList().filter { it.closest("table") == table }
+            val headers = mutableListOf<Element>()
+            val data = mutableListOf<Element>()
+            var day = adjacentDate(table)
+            fun flush() {
+                val date = day ?: return
+                if (headers.isEmpty() || data.isEmpty()) return
+                val parsed = parseDay(date, headers + data)
+                if (parsed.groups.isEmpty()) return
+                val old = days[date]
+                days[date] = if (old == null) parsed else old.copy(groups = old.groups + parsed.groups)
+            }
+            for (row in rows) {
+                val cells = row.children().toList().filter { it.tagName() == "td" || it.tagName() == "th" }
+                val first = cells.firstOrNull()?.text()?.trim().orEmpty()
+                if (cells.size == 1) {
+                    readDate(first)?.let { flush(); data.clear(); day = it }
+                    continue
+                }
+                if ((first.isBlank() || first.equals("Группа", true)) && cells.any { pairHeaderRe.containsMatchIn(it.text()) }) {
+                    if (data.isNotEmpty()) { flush(); data.clear() }
+                    headers.clear(); headers.add(row)
+                } else if (first.equals("Время", true) && headers.isNotEmpty()) {
+                    headers.removeAll { it.children().firstOrNull()?.text()?.trim().equals("Время", true) }
+                    headers.add(row)
+                } else if (headers.isNotEmpty() && first.isNotBlank()) {
+                    data.add(row)
                 }
             }
-            if (day != null && year != null) {
-                dateText = "${day.toString().padStart(2, '0')} $monthName $year г."
-            } else {
-                dateText = m.value.removePrefix("на").trim()
-            }
-            if (weekdayText.isEmpty() && m.groupValues[4].isNotEmpty()) {
-                weekdayText = m.groupValues[4].lowercase()
-            }
+            flush()
         }
+        return days.toSortedMap().values.toList()
+    }
 
-        val table = doc.select("table").firstOrNull { it.text().contains("1 пара") }
-            ?: return Schedule(date, dateText, weekdayText, defaultBells, emptyMap())
+    fun selectDay(days: List<Schedule>, preferred: LocalDate = LocalDate.now(collegeZone)): Schedule? =
+        days.firstOrNull { it.date == preferred } ?: days.firstOrNull { it.date?.isAfter(preferred) == true } ?: days.lastOrNull()
 
+    fun parse(html: String): Schedule = selectDay(parseDays(html)) ?: Schedule(null, "", "", defaultBells, emptyMap())
+
+    private fun parseDay(date: LocalDate, rows: List<Element>): Schedule {
+        val dateText = date.format(DateTimeFormatter.ofPattern("dd MMMM yyyy 'г.'", Locale.forLanguageTag("ru")))
+        val weekdayText = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.forLanguageTag("ru"))
         val bells = mutableListOf<BellPeriod>()
         var columnMetas = emptyList<ColumnMeta>()
         val groups = linkedMapOf<String, List<LessonSlot>>()
 
-        for (row in table.select("tr")) {
+        for (row in rows) {
             val cells = row.select("> th, > td").ifEmpty { row.select("th, td") }
             if (cells.size < 2) continue
 
@@ -537,7 +573,7 @@ object ScheduleHelpers {
         return if (diff > 0) Triple(prev.second, next.first, diff) else null
     }
 
-    fun getRelativeDayLabel(date: LocalDate?, today: LocalDate = LocalDate.now()): String {
+    fun getRelativeDayLabel(date: LocalDate?, today: LocalDate = LocalDate.now(Parser.collegeZone)): String {
         if (date == null) return "Расписание"
         return when {
             date == today -> "Сегодня"
@@ -568,7 +604,7 @@ object ScheduleHelpers {
     fun getCourseNumber(groupName: String, scheduleDate: LocalDate?): Int? {
         val m = Regex("""-(\d{2})$""").find(groupName) ?: return null
         val admitYear = 2000 + (m.groupValues[1].toIntOrNull() ?: return null)
-        val ref = scheduleDate ?: LocalDate.now()
+        val ref = scheduleDate ?: LocalDate.now(Parser.collegeZone)
         val academicStartYear = if (ref.monthValue >= 9) ref.year else ref.year - 1
         val course = academicStartYear - admitYear + 1
         return if (course in 1..5) course else null
@@ -577,16 +613,16 @@ object ScheduleHelpers {
     fun formatTimestamp(ms: Long): String {
         if (ms <= 0L) return ""
         return Instant.ofEpochMilli(ms)
-            .atZone(ZoneId.systemDefault())
+            .atZone(Parser.collegeZone)
             .format(DateTimeFormatter.ofPattern("dd.MM, HH:mm"))
     }
 
     fun formatCurrentClock(ms: Long): String =
         Instant.ofEpochMilli(ms)
-            .atZone(ZoneId.systemDefault())
+            .atZone(Parser.collegeZone)
             .format(DateTimeFormatter.ofPattern("HH:mm"))
 
-    fun isBellPeriodActive(bell: BellPeriod, now: LocalTime = LocalTime.now()): Boolean {
+    fun isBellPeriodActive(bell: BellPeriod, now: LocalTime = LocalTime.now(Parser.collegeZone)): Boolean {
         val (s, e) = parseSpanMinutes(bell.timeSpan) ?: return false
         val nowMins = now.hour * 60 + now.minute
         return nowMins in s until e
@@ -595,12 +631,14 @@ object ScheduleHelpers {
     fun computeLiveStatus(
         schedule: Schedule?,
         groupSlots: List<LessonSlot>?,
-        today: LocalDate = LocalDate.now(),
-        now: LocalTime = LocalTime.now(),
+        today: LocalDate = LocalDate.now(Parser.collegeZone),
+        now: LocalTime = LocalTime.now(Parser.collegeZone),
     ): LiveStatus {
         if (schedule == null) {
             return LiveStatus(LiveKind.UNKNOWN, "Нет данных", "Загрузите расписание", null, null, 0)
         }
+        if (groupSlots == null) return LiveStatus(LiveKind.UNKNOWN, "Нет публикации", "Для выбранной группы нет обычного расписания", null, null, 0)
+        if (groupSlots.none { !it.isEmpty }) return LiveStatus(LiveKind.UNKNOWN, "Нет опубликованных пар", "В обычном расписании пар не указано", null, null, 0)
         val d = schedule.date
         if (d != null && d.isAfter(today)) {
             val count = groupSlots?.count { !it.isEmpty } ?: 0

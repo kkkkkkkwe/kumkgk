@@ -524,6 +524,7 @@ fun ScheduleScreen(
     onClearNoticeFeedback: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
 ) {
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val c = LocalKgkColors.current
     val scope = rememberCoroutineScope()
     var editingNoteKey by remember { mutableStateOf<String?>(null) }
@@ -617,8 +618,8 @@ fun ScheduleScreen(
     }
     val activeLessons = remember(visibleSlots) { visibleSlots.filter { !it.isEmpty } }
 
-    val today = remember(nowMillis) { LocalDate.now() }
-    val nowTime = remember(nowMillis) { LocalTime.now() }
+    val today = remember(nowMillis) { LocalDate.now(Parser.collegeZone) }
+    val nowTime = remember(nowMillis) { LocalTime.now(Parser.collegeZone) }
     val liveStatus = remember(schedule, rawSlots, nowMillis) {
         ScheduleHelpers.computeLiveStatus(schedule, rawSlots, today, nowTime)
     }
@@ -945,7 +946,7 @@ fun ScheduleScreen(
                 countdownMins = countdown?.first,
                 countdownCaption = countdown?.second,
                 futureFirstTime = if (countdown == null && liveStatus.kind == LiveKind.FUTURE_DAY && firstTime.isNotEmpty()) firstTime else null,
-                idleSublabel = if (activeLessons.isNotEmpty()) liveStatus.sublabel else "В этот день занятий нет",
+                idleSublabel = if (activeLessons.isNotEmpty()) liveStatus.sublabel else "В обычном расписании пар не указано",
                 focusLabel = focusLabelText,
                 focusTitle = focusSlot?.title,
                 focusTransition = focusTransition,
@@ -985,17 +986,20 @@ fun ScheduleScreen(
                             modifier = Modifier.size(28.dp),
                         )
                         Spacer(Modifier.height(10.dp))
-                        Text("Занятий нет", style = MaterialTheme.typography.titleLarge, color = c.text)
+                        Text(if (rawSlots == null) "Для группы нет публикации" else "Нет опубликованных пар", style = MaterialTheme.typography.titleLarge, color = c.text)
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = if (isTeacherMode) {
-                                "У преподавателя $effectiveTeacher на ${schedule.dateText.ifEmpty { "выбранный день" }} пары не назначены."
+                                "В обычном расписании на ${schedule.dateText} для $effectiveTeacher пар не указано."
                             } else {
-                                "У группы $effectiveGroup на ${schedule.dateText.ifEmpty { "выбранный день" }} пары не назначены."
+                                "Для $effectiveGroup на ${schedule.dateText} обычные пары не указаны. Возможны экзамены или практика."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.textSecondary,
                         )
+                        androidx.compose.material3.TextButton(onClick = { uriHandler.openUri(Parser.SESSION_URL) }) {
+                            Text("Расписание сессии на сайте колледжа")
+                        }
                         Spacer(Modifier.height(16.dp))
                         Surface(
                             onClick = onOpenGroupPicker,
@@ -1215,7 +1219,7 @@ fun ScheduleScreen(
         }
 
         // TEACHER MESSAGING SECTION ("Сообщить группе")
-        if (isTeacherMode && teacherSession != null) {
+        if (isTeacherMode && teacherSession == effectiveTeacher && isToday && !isOffline && !loading && statusMessage.isEmpty()) {
             item(key = "teacher_messaging") {
                 val targetRows = remember(activeLessons) {
                     activeLessons.flatMap { lesson ->
@@ -1607,6 +1611,7 @@ fun GroupsScreen(
     onSelectGroup: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
 ) {
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val c = LocalKgkColors.current
     var query by remember { mutableStateOf("") }
     var courseFilter by remember { mutableStateOf<Int?>(null) }
@@ -1673,12 +1678,10 @@ fun GroupsScreen(
                     border = BorderStroke(1.dp, c.border),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = "Группы по запросу не найдены",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.textSecondary,
-                        modifier = Modifier.padding(24.dp),
-                    )
+                    Column(Modifier.padding(16.dp)) {
+                        Text("В опубликованных обычных парах по этому запросу нет групп. Проверьте сессию или практику.", color = c.textSecondary)
+                        androidx.compose.material3.TextButton(onClick = { uriHandler.openUri(Parser.SESSION_URL) }) { Text("Расписание сессии") }
+                    }
                 }
             }
         } else {
@@ -1751,7 +1754,7 @@ fun GroupsScreen(
 
 enum class DirFilter(val label: String) {
     ALL("Все"),
-    FREE_ROOMS("Свободные кабинеты"),
+    FREE_ROOMS("Без указанной пары"),
     TEACHERS("Преподаватели"),
     ROOMS("Аудитории"),
     BUILDING_1("Корпус 1"),
@@ -1899,7 +1902,7 @@ fun DirectoryScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "Свободных аудиторий на эту пару не найдено",
+                            text = "Нет кандидатов по обычному расписанию. Фактическая занятость неизвестна.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.textSecondary,
                             modifier = Modifier.padding(24.dp),
@@ -1909,7 +1912,7 @@ fun DirectoryScreen(
             } else {
                 item(key = "free_title") {
                     Text(
-                        text = "Свободных кабинетов: ${freeRooms.size}",
+                        text = "Без указанной пары (занятость не подтверждена): ${freeRooms.size}",
                         style = MaterialTheme.typography.titleMedium,
                         color = c.text,
                     )
@@ -2150,7 +2153,7 @@ private fun DirectoryDetailCard(
 
                     if (matches.isEmpty()) {
                         Text(
-                            text = "Свободно",
+                            text = "Нет записи о паре",
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.textSecondary,
                             modifier = Modifier.alpha(0.65f),
@@ -2212,7 +2215,7 @@ fun BellsScreen(
 ) {
     val c = LocalKgkColors.current
     val bells = schedule?.bells?.ifEmpty { Parser.defaultBells } ?: Parser.defaultBells
-    val nowTime = remember(nowMillis) { LocalTime.now() }
+    val nowTime = remember(nowMillis) { LocalTime.now(Parser.collegeZone) }
     val nowMins = nowTime.hour * 60 + nowTime.minute
 
     LazyColumn(

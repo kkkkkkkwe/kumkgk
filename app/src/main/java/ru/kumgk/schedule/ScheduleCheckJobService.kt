@@ -90,7 +90,7 @@ object ScheduleNotifier {
             prefs.getString("group", null)?.takeIf { it.isNotBlank() }
                 ?: schedule.groups.keys.firstOrNull().orEmpty()
         }
-        if (entity.isBlank()) return
+        if (entity.isBlank() || (role == UserRole.STUDENT && !schedule.groups.containsKey(entity))) return
 
         val slots = if (role == UserRole.TEACHER) {
             ScheduleHelpers.buildTeacherSlots(schedule, entity)
