@@ -93,4 +93,11 @@ class NativeInsightsTest {
         val guessed=slot(1,"Физика").copy(sourceBuilding="")
         assertEquals("",NativeInsights.confirmedBuilding(ScheduleSnapshotStore.fromJson(ScheduleSnapshotStore.toJson(listOf(guessed)))!!.single()))
     }
+
+    @Test fun sessionOnlyGroupChoosesActualExamDateAndCachedSessionNeverCertifiesRooms() {
+        val exam = SessionEvent(date.plusDays(2),"9ГС-26","Экзамен","44","2",540,null)
+        val sessions = SessionPublication(listOf(exam),setOf(exam.group),now)
+        assertEquals(exam.date,NativeInsights.chooseGroupDate(exam.group,date,date,listOf(base()),sessions))
+        assertEquals("unknown",NativeInsights.roomAvailability(base(),"70","1",now,now,false,sessions.copy(current=false)).kind)
+    }
 }

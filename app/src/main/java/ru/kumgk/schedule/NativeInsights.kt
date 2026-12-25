@@ -8,7 +8,7 @@ import java.text.Normalizer
 
 data class SessionEvent(val date: LocalDate, val group: String, val title: String, val room: String,
                         val building: String, val start: Int?, val end: Int?)
-data class SessionPublication(val events: List<SessionEvent>, val groups: Set<String>, val fetchedAtMs: Long)
+data class SessionPublication(val events: List<SessionEvent>, val groups: Set<String>, val fetchedAtMs: Long, val current: Boolean = true)
 data class SearchHit(val kind: String, val name: String, val entry: DirectoryEntry? = null)
 data class RoomAvailability(val kind: String, val label: String, val minutes: Int? = null)
 
@@ -84,7 +84,7 @@ object NativeInsights {
     fun canShowFreeRooms(schedule: Schedule?, nowMillis: Long, fetchedAtMs: Long,
                          isOffline: Boolean, sessions: SessionPublication?): Boolean {
         if (schedule?.date == null || schedule.sourceIncomplete || isOffline || !fresh(fetchedAtMs,nowMillis,PAIR_TTL) ||
-            sessions == null || !fresh(sessions.fetchedAtMs,nowMillis,SESSION_TTL) || schedule.groups.isEmpty()) return false
+            sessions == null || !sessions.current || !fresh(sessions.fetchedAtMs,nowMillis,SESSION_TTL) || schedule.groups.isEmpty()) return false
         if (!schedule.groups.values.all { completeRow(it,schedule.bells) }) return false
         if (schedule.groups.values.flatten().any { !it.isEmpty && (roomKey(it.room.ifBlank { it.rawRoom }).isBlank() || interval(it.timeSpan)==null) }) return false
         return sessions.events.none { it.date == schedule.date && roomKey(it.room).isBlank() }
@@ -133,6 +133,14 @@ object NativeInsights {
         val remain = next-min
         return RoomAvailability("free-until","По расписанию свободна до "+time(next)+" · $remain мин",remain)
     }
+
+    fun chooseGroupDate(group:String, selected:LocalDate, today:LocalDate, days:List<Schedule>, sessions:SessionPublication?):LocalDate {
+        val known = (days.filter { group in it.groups }.mapNotNull { it.date } +
+            sessions?.events.orEmpty().filter { it.group == group }.map { it.date }).distinct().sorted()
+        return if (selected in known) selected else known.firstOrNull { !it.isBefore(today) } ?: known.lastOrNull() ?: selected
+    }
+    fun hasCurrentSession(sessions:SessionPublication?, nowMillis:Long):Boolean =
+        sessions != null && sessions.current && fresh(sessions.fetchedAtMs,nowMillis,SESSION_TTL)
 
     fun directory(schedule: Schedule?, sessions: SessionPublication?): Pair<List<DirectoryEntry>,List<DirectoryEntry>> {
         val (teachers,rooms) = ScheduleHelpers.buildDirectoryIndex(schedule)

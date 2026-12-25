@@ -526,6 +526,8 @@ fun ScheduleScreen(
     onSwipeDay: (Int) -> Unit = {},
     publication: List<Schedule> = emptyList(),
     onChooseDate: (String) -> Unit = {},
+    sessions: SessionPublication? = null,
+    sessionLoading: Boolean = false,
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val c = LocalKgkColors.current
@@ -621,11 +623,13 @@ fun ScheduleScreen(
     }
     val activeLessons = remember(visibleSlots) { visibleSlots.filter { !it.isEmpty } }
 
-    val today = remember(nowMillis) { LocalDate.now(Parser.collegeZone) }
-    val nowTime = remember(nowMillis) { LocalTime.now(Parser.collegeZone) }
-    val liveStatus = remember(schedule, rawSlots, nowMillis, isOffline, statusMessage) {
-        if (isOffline || statusMessage.isNotEmpty()) LiveStatus(LiveKind.UNKNOWN, "Сохранённое расписание", "Текущий статус не подтверждён", null, null, 0)
-        else if (schedule.sourceIncomplete || rawSlots?.any { it.sourceIncomplete } == true) LiveStatus(LiveKind.UNKNOWN, "Неполное расписание", "Текущий статус не подтверждён", null, null, 0)
+    val collegeClock = remember(nowMillis) { java.time.Instant.ofEpochMilli(nowMillis).atZone(Parser.collegeZone) }
+    val today = collegeClock.toLocalDate()
+    val nowTime = collegeClock.toLocalTime()
+    val stale = fetchedAtMs <= 0L || nowMillis - fetchedAtMs !in -60_000L..300_000L
+    val liveStatus = remember(schedule, rawSlots, nowMillis, isOffline, statusMessage, stale, loading) {
+        if (isOffline || statusMessage.isNotEmpty() || stale || loading) LiveStatus(LiveKind.UNKNOWN, "Сохранённое расписание", "Текущий статус не подтверждён", null, null, 0)
+        else if (schedule.sourceIncomplete || rawSlots?.any { it.sourceIncomplete } == true || (userRole == UserRole.TEACHER && schedule.groups.values.flatten().any { it.sourceIncomplete })) LiveStatus(LiveKind.UNKNOWN, "Неполное расписание", "Текущий статус не подтверждён", null, null, 0)
         else ScheduleHelpers.computeLiveStatus(schedule, rawSlots, today, nowTime)
     }
     val isToday = schedule.date == today
@@ -641,7 +645,7 @@ fun ScheduleScreen(
             ScheduleHelpers.parseSpanMinutes(slot.timeSpan)?.let { slot to it }
         }
     }
-    val isLiveDay = isToday && !isOffline && statusMessage.isEmpty() && !schedule.sourceIncomplete && rawSlots?.none { it.sourceIncomplete } == true && lessonSpans.isNotEmpty()
+    val isLiveDay = isToday && !isOffline && !stale && !loading && statusMessage.isEmpty() && !schedule.sourceIncomplete && rawSlots?.none { it.sourceIncomplete } == true && lessonSpans.isNotEmpty()
     val current = if (isLiveDay) {
         lessonSpans.firstOrNull { nowMins in it.second.first until it.second.second }
     } else null
@@ -701,7 +705,7 @@ fun ScheduleScreen(
             (if (hasDiffCard) 1 else 0) +
             (if (hasFavStrip) 1 else 0) +
             (if (hasDefaultPrompt) 1 else 0) +
-            2 + (if (schedule.date != null) 1 else 0) // Refresh, hero and weekly panels
+            2 + (if (schedule.date != null) 1 else 0) + (if (!isTeacherMode) 1 else 0) // Refresh, hero, weekly and session panels
 
     LazyColumn(
         state = listState,
@@ -963,7 +967,7 @@ fun ScheduleScreen(
                 focusRoom = focusSlot?.let { it.room.ifEmpty { it.rawRoom } }?.takeIf { it.isNotEmpty() },
                 focusBuilding = focusBuilding,
                 dayPercent = dayPercent,
-                hasDayBar = !isOffline && statusMessage.isEmpty() && !schedule.sourceIncomplete && rawSlots?.none { it.sourceIncomplete } == true && lessonSpans.isNotEmpty() && dayEnd > dayStart,
+                hasDayBar = isLiveDay && dayEnd > dayStart,
                 firstTime = firstTime,
                 lastTime = lastTime,
                 onFocusClick = {
@@ -977,7 +981,13 @@ fun ScheduleScreen(
         }
 
         schedule.date?.let { date ->
-            item(key = "weekly") { WeeklyOverview(date, publication, effectiveGroup, effectiveTeacher.takeIf { isTeacherMode }, isOffline, onChooseDate) }
+            item(key = "weekly") { WeeklyOverview(date, publication, effectiveGroup, effectiveTeacher.takeIf { isTeacherMode }, isOffline, onChooseDate, sessions, nowMillis) }
+        }
+
+        if (!isTeacherMode) {
+            item(key = "session_publication") {
+                SessionPanel(schedule.date, effectiveGroup, sessions, sessionLoading, nowMillis, onChooseDate, onOpenRoom)
+            }
         }
 
         // TIMELINE LESSON LIST
@@ -1182,7 +1192,7 @@ fun ScheduleScreen(
         }
 
         // TEACHER MESSAGING SECTION ("Сообщить группе")
-        if (isTeacherMode && teacherSession == effectiveTeacher && isToday && !isOffline && !loading && statusMessage.isEmpty()) {
+        if (isTeacherMode && teacherSession == effectiveTeacher && isToday && !isOffline && !loading && !stale && statusMessage.isEmpty()) {
             item(key = "teacher_messaging") {
                 val targetRows = remember(activeLessons) {
                     activeLessons.flatMap { lesson ->
@@ -1561,13 +1571,15 @@ fun GroupsScreen(
     favoriteGroups: List<String>,
     onSelectGroup: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    publishedGroups: List<String> = schedule?.groups?.keys?.toList().orEmpty(),
+    sessions: SessionPublication? = null,
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val c = LocalKgkColors.current
     var query by remember { mutableStateOf("") }
     var courseFilter by remember { mutableStateOf<Int?>(null) }
 
-    val allGroups = remember(schedule) { schedule?.groups?.keys?.toList().orEmpty() }
+    val allGroups = publishedGroups
     val courses = remember(allGroups, schedule) {
         allGroups.mapNotNull { ScheduleHelpers.getCourseNumber(it, schedule?.date) }.distinct().sorted()
     }
@@ -1673,7 +1685,14 @@ fun GroupsScreen(
                                 }
                             }
                             Spacer(Modifier.height(3.dp))
-                            val pairsTxt = if (active.isNotEmpty()) "Пар: ${active.size}, с $firstT" else "Нет пар"
+                            val sessionCount = sessions?.events.orEmpty().count { it.date == schedule?.date && it.group == g }
+                            val pairsTxt = when {
+                                sessionCount > 0 && active.isEmpty() -> "Сессия на выбранную дату: $sessionCount"
+                                schedule?.groups?.containsKey(g) != true -> "Нет публикации на выбранную дату"
+                                schedule?.sourceIncomplete == true || slots.any { it.sourceIncomplete } -> "Неполная публикация"
+                                active.isNotEmpty() -> "Пар: ${active.size}, с $firstT"
+                                else -> "Нет обычных пар"
+                            }
                             val crsTxt = if (course != null) "$course курс · " else ""
                             Text(
                                 text = "$crsTxt$pairsTxt",

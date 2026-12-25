@@ -38,7 +38,7 @@ fun CalendarRail(dates: List<LocalDate>, selected: LocalDate?, onDate: (String) 
 
 @Composable
 fun WeeklyOverview(selected: LocalDate, publication: List<Schedule>, group: String, teacher: String?,
-                   offline: Boolean, onChooseDate: (String) -> Unit) {
+                   offline: Boolean, onChooseDate: (String) -> Unit, sessions: SessionPublication? = null, nowMillis: Long = System.currentTimeMillis()) {
     val c = LocalKgkColors.current
     var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val start = selected.minusDays((selected.dayOfWeek.value - 1).toLong())
@@ -51,7 +51,10 @@ fun WeeklyOverview(selected: LocalDate, publication: List<Schedule>, group: Stri
                 val date = start.plusDays(i)
                 val day = publication.firstOrNull { it.date == date }
                 val lessons = (if (teacher != null) day?.let { ScheduleHelpers.buildTeacherSlots(it, teacher) } else day?.groups?.get(group)).orEmpty().filterNot { it.isEmpty }
-                val summary = if (lessons.isEmpty()) "Нет опубликованных обычных пар" else lessons.size.toString() + " пар · " + lessons.joinToString(", ") { it.title }
+                val exams = if (teacher == null) sessions?.events.orEmpty().filter { it.date == date && it.group == group } else emptyList()
+                val ordinary = if (lessons.isEmpty()) "Нет опубликованных обычных пар" else lessons.size.toString() + " пар · " + lessons.joinToString(", ") { it.title }
+                val summary = ordinary + if (exams.isEmpty()) "" else " · Сессия: " + exams.joinToString(", ") { it.title } + if (NativeInsights.hasCurrentSession(sessions,nowMillis)) "" else " (требуется обновить)"
+
                 HorizontalDivider(color = c.border)
                 Surface(onClick = { onChooseDate(date.toString()) }, color = if (date == selected) c.surfaceMuted else c.surface) {
                     Column(Modifier.fillMaxWidth().padding(10.dp)) {
@@ -96,6 +99,50 @@ fun scheduleGestures(list: LazyListState, loading: Boolean, onRefresh: () -> Uni
                     break
                 }
             } while (true)
+        }
+    }
+}
+
+@Composable
+fun SessionPanel(date: LocalDate?, group: String, sessions: SessionPublication?, loading: Boolean,
+                 nowMillis: Long, onChooseDate: (String) -> Unit, onOpenRoom: (String) -> Unit) {
+    val c = LocalKgkColors.current
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    val relevant = sessions?.events.orEmpty().filter { it.group == group }.sortedWith(compareBy({ it.date }, { it.start ?: 1440 }))
+    val today = relevant.filter { it.date == date }
+    val next = relevant.filter { date != null && it.date.isAfter(date) }.firstOrNull()
+    val current = NativeInsights.hasCurrentSession(sessions,nowMillis)
+    Surface(color = c.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Text("Сессия и практика", color = c.text, style = MaterialTheme.typography.titleMedium)
+            Text(when {
+                loading -> "Обновляем официальную таблицу…"
+                sessions == null -> "Источник сессии недоступен. Проверьте сайт колледжа."
+                current -> "Официальная таблица · " + ScheduleHelpers.formatTimestamp(sessions.fetchedAtMs)
+                else -> "Сохранённая копия, проверьте актуальность · " + ScheduleHelpers.formatTimestamp(sessions.fetchedAtMs)
+            }, color = c.textSecondary, style = MaterialTheme.typography.bodySmall)
+            if (sessions != null) {
+                if (today.isEmpty()) {
+                    Text("Для $group нет опубликованных записей сессии на эту дату.", color = c.textSecondary)
+                }
+                today.forEach { e ->
+                    Surface(color = c.surfaceMuted,shape = RoundedCornerShape(10.dp),modifier=Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(10.dp)) {
+                            val start = e.start?.let(ScheduleHelpers::formatMinutesToTime) ?: "Начало не опубликовано"
+                            val end = e.end?.let { " — " + ScheduleHelpers.formatMinutesToTime(it) } ?: " · окончание не указано"
+                            Text(start + end, color = c.accent, style = MaterialTheme.typography.labelMedium)
+                            Text(e.title, color = c.text, style = MaterialTheme.typography.titleMedium)
+                            val location = listOf(e.room,e.building).filter { it.isNotBlank() }.joinToString(" · ")
+                            Text(location.ifBlank { "Аудитория не указана" }, color = c.textSecondary)
+                            if (e.room.isNotBlank()) TextButton(onClick = { onOpenRoom(location) }) { Text("Аудитория",color=c.accent) }
+                        }
+                    }
+                }
+                if (next != null) TextButton(onClick = { onChooseDate(next.date.toString()) }) {
+                    Text("Следующая запись · " + next.date.format(shortDate) + " · " + next.title, color=c.accent)
+                }
+            }
+            TextButton(onClick = { uri.openUri(Parser.SESSION_URL) }) { Text("Открыть источник колледжа",color=c.accent) }
         }
     }
 }

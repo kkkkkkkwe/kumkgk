@@ -47,3 +47,48 @@ jobs:
           name: KumGK-unsigned-release-${{ github.sha }}
           path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
+
+  emulator-smoke:
+    if: github.ref == 'refs/heads/preview/android-schedule-20261226'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: KumGK-debug-${{ github.sha }}
+          path: candidate
+      - name: Boot Android and open actual application entry point
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager --install "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
+          echo no | avdmanager create avd --force --name kgk-ci --package "system-images;android-34;google_apis;x86_64"
+          "$ANDROID_HOME/emulator/emulator" -avd kgk-ci -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim > /tmp/emu.log 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 300 adb wait-for-device
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          adb shell input keyevent 82
+          adb install candidate/app-debug.apk
+          adb logcat -c
+          adb shell am start -W -n ru.kumgk.schedule.next/ru.kumgk.schedule.MainActivity
+          sleep 12
+          adb shell pidof ru.kumgk.schedule.next
+          adb shell dumpsys activity activities | grep -E "mResumedActivity.*ru.kumgk.schedule.next|topResumedActivity.*ru.kumgk.schedule.next"
+          adb shell uiautomator dump /sdcard/kgk-smoke.xml
+          adb pull /sdcard/kgk-smoke.xml /tmp/kgk-smoke.xml
+          adb exec-out screencap -p > /tmp/kgk-smoke.png
+          grep -E 'Сегодня|КГК|Расписание|Загружаем' /tmp/kgk-smoke.xml
+          if adb logcat -d -s AndroidRuntime:E | grep -q 'FATAL EXCEPTION'; then adb logcat -d -s AndroidRuntime:E; exit 1; fi
+
+      - name: Save screen proof from smoke test
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KumGK-emulator-screen-${{ github.sha }}
+          path: |
+            /tmp/kgk-smoke.png
+            /tmp/kgk-smoke.xml
+          if-no-files-found: warn

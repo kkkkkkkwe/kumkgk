@@ -207,6 +207,8 @@ fun KgkApp(ctx: Context) {
     var fetchedAtMs by remember { mutableLongStateOf(prefs.getLong("at", 0L)) }
     var publication by remember { mutableStateOf<List<Schedule>>(emptyList()) }
     var sessionPublication by remember { mutableStateOf<SessionPublication?>(null) }
+    var sessionLoading by remember { mutableStateOf(false) }
+    var sessionGeneration by remember { mutableIntStateOf(0) }
     var selectedDate by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
 
     var activeTab by remember { mutableStateOf(AppTab.SCHEDULE) }
@@ -224,9 +226,11 @@ fun KgkApp(ctx: Context) {
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val collegeToday = java.time.Instant.ofEpochMilli(nowMillis).atZone(Parser.collegeZone).toLocalDate()
     val chosenDate = selectedDate?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: collegeToday
-    val availableDates = remember(publication, collegeToday, chosenDate) { (publication.mapNotNull { it.date } + collegeToday + chosenDate).distinct().sorted() }
-    val schedule = remember(publication, chosenDate) {
-        publication.firstOrNull { it.date == chosenDate } ?: if (publication.isEmpty()) null else Schedule(chosenDate,
+    val availableDates = remember(publication, sessionPublication, collegeToday, chosenDate) {
+        (publication.mapNotNull { it.date } + sessionPublication?.events.orEmpty().map { it.date } + collegeToday + chosenDate).distinct().sorted()
+    }
+    val schedule = remember(publication, sessionPublication, chosenDate) {
+        publication.firstOrNull { it.date == chosenDate } ?: if (publication.isEmpty() && sessionPublication == null) null else Schedule(chosenDate,
             chosenDate.format(java.time.format.DateTimeFormatter.ofPattern("dd MMMM yyyy", java.util.Locale.forLanguageTag("ru"))),
             chosenDate.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.forLanguageTag("ru")), emptyList(), emptyMap())
     }
@@ -385,7 +389,25 @@ fun KgkApp(ctx: Context) {
     fun loadSchedule() {
         if (loading) return
         loading = true
-        sessionPublication = null
+        sessionLoading = true
+        sessionPublication = sessionPublication?.copy(current = false)
+        val generation = ++sessionGeneration
+        // Independent source even when ordinary rows are unavailable.
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val html = Net.fetchSession()
+                    html to NativeInsights.parseSession(html, System.currentTimeMillis())
+                }.getOrNull()
+            }
+            if (generation == sessionGeneration) {
+                if (result != null) {
+                    sessionPublication = result.second
+                    prefs.edit().putString("session_html",result.first).putLong("session_at",result.second.fetchedAtMs).apply()
+                }
+                sessionLoading = false
+            }
+        }
         scope.launch {
             var receivedPage = false
             try {
@@ -414,13 +436,6 @@ fun KgkApp(ctx: Context) {
                 }
                 diffRefreshTick += 1
                 ScheduleWidgetProvider.updateAllWidgets(ctx)
-                // Independently refresh the session source; ordinary lessons are usable even if it fails.
-                scope.launch {
-                    val updated = withContext(Dispatchers.IO) {
-                        runCatching { NativeInsights.parseSession(Net.fetchSession(), System.currentTimeMillis()) }.getOrNull()
-                    }
-                    if (fetchedAtMs == ts && !isOffline && statusMessage.isBlank()) sessionPublication = updated
-                }
             } catch (_: Exception) {
                 val cached = prefs.getString("html", null)
                 if (publication.isEmpty() && cached != null) {
@@ -443,6 +458,10 @@ fun KgkApp(ctx: Context) {
         if (cached != null) {
             publication = withContext(Dispatchers.Default) { runCatching { Parser.parseDays(cached) }.getOrDefault(emptyList()) }
             if (publication.isNotEmpty()) statusMessage = "Сохранённая копия · проверяем обновления"
+        }
+        val cachedSession = prefs.getString("session_html", null)
+        if (cachedSession != null) sessionPublication = withContext(Dispatchers.Default) {
+            runCatching { NativeInsights.parseSession(cachedSession,prefs.getLong("session_at",0L)).copy(current=false) }.getOrNull()
         }
         loadSchedule()
         customBgBitmap = withContext(Dispatchers.IO) {
@@ -494,7 +513,9 @@ fun KgkApp(ctx: Context) {
     ) {
         val c = LocalKgkColors.current
         val hasCustomBg = customBgBitmap != null
-        val allGroupNames = remember(publication) { publication.flatMap { it.groups.keys }.distinct().sorted() }
+        val allGroupNames = remember(publication, sessionPublication) {
+            (publication.flatMap { it.groups.keys } + sessionPublication?.groups.orEmpty()).distinct().sorted()
+        }
         val activeGroupName = remember(selectedGroup, allGroupNames) {
             selectedGroup ?: allGroupNames.firstOrNull()
         }
@@ -784,6 +805,8 @@ fun KgkApp(ctx: Context) {
                                 onClearNoticeFeedback = { noticeFeedback = "" },
                                 listState = scheduleListState,
                                 publication = publication,
+                                sessions = sessionPublication,
+                                sessionLoading = sessionLoading,
                                 onChooseDate = { selectedDate = it },
                                 onSwipeDay = { delta -> availableDates.getOrNull(availableDates.indexOf(chosenDate) + delta)?.let { selectedDate = it.toString() } },
                             )
@@ -792,8 +815,11 @@ fun KgkApp(ctx: Context) {
                                 schedule = schedule,
                                 selectedGroup = activeGroupName,
                                 favoriteGroups = favoriteGroups,
+                                publishedGroups = allGroupNames,
+                                sessions = sessionPublication,
                                 onSelectGroup = { g ->
                                     selectGroup(g)
+                                    selectedDate = NativeInsights.chooseGroupDate(g, chosenDate, collegeToday, publication, sessionPublication).toString()
                                     switchRole(UserRole.STUDENT)
                                     activeTab = AppTab.SCHEDULE
                                 },
@@ -804,16 +830,14 @@ fun KgkApp(ctx: Context) {
                                 schedule = schedule,
                                 initialQuery = directoryQuery,
                                 initialFilter = directoryFilter,
-                                allGroups = publication.flatMap { it.groups.keys }.distinct(),
+                                allGroups = allGroupNames,
                                 nowMillis = nowMillis,
                                 fetchedAtMs = fetchedAtMs,
                                 isOffline = isOffline || loading || statusMessage.isNotEmpty(),
                                 sessions = sessionPublication,
                                 onJumpToGroup = { g ->
                                     selectGroup(g)
-                                    if (schedule?.groups?.containsKey(g) != true) {
-                                        selectedDate = Parser.selectDay(publication.filter { g in it.groups }, collegeToday)?.date?.toString()
-                                    }
+                                    selectedDate = NativeInsights.chooseGroupDate(g, chosenDate, collegeToday, publication, sessionPublication).toString()
                                     switchRole(UserRole.STUDENT)
                                     activeTab = AppTab.SCHEDULE
                                 },
@@ -1023,8 +1047,11 @@ fun KgkApp(ctx: Context) {
                         selectedGroup = activeGroupName,
                         selectedTeacher = selectedTeacher,
                         favoriteGroups = favoriteGroups,
+                        publishedGroups = allGroupNames,
+                        sessions = sessionPublication,
                         onSelectGroup = { g ->
                             selectGroup(g)
+                            selectedDate = NativeInsights.chooseGroupDate(g, chosenDate, collegeToday, publication, sessionPublication).toString()
                             switchRole(UserRole.STUDENT)
                             showGroupSheet = false
                         },
@@ -1994,6 +2021,8 @@ private fun GroupPickerSheetContent(
     onRequireTeacherLogin: () -> Unit,
     onToggleFavoriteGroup: (String) -> Unit,
     onDismiss: () -> Unit,
+    publishedGroups: List<String> = schedule?.groups?.keys?.toList().orEmpty(),
+    sessions: SessionPublication? = null,
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val c = LocalKgkColors.current
@@ -2003,7 +2032,7 @@ private fun GroupPickerSheetContent(
     var query by remember { mutableStateOf("") }
     var courseFilter by remember { mutableStateOf<Int?>(null) }
 
-    val allGroups = remember(schedule) { schedule?.groups?.keys?.toList().orEmpty() }
+    val allGroups = publishedGroups
     val allTeachers = remember(schedule) {
         ScheduleHelpers.buildDirectoryIndex(schedule).first
     }
@@ -2235,12 +2264,17 @@ private fun GroupPickerSheetContent(
                                             )
                                         }
                                     }
-                                    val pairText = when (activeCount) {
-                                        0 -> "нет пар"
-                                        1 -> "1 пара"
-                                        2, 3, 4 -> "$activeCount пары"
+                                    val examCount = sessions?.events.orEmpty().count { it.date == schedule?.date && it.group == g }
+                                    val pairText = when {
+                                        examCount > 0 && activeCount == 0 -> "Сессия на выбранную дату: $examCount"
+                                        schedule?.groups?.containsKey(g) != true -> "нет публикации на выбранную дату"
+                                        schedule?.groups?.get(g)?.any { it.sourceIncomplete } == true || schedule?.sourceIncomplete == true -> "неполная публикация"
+                                        activeCount == 0 -> "нет обычных пар"
+                                        activeCount == 1 -> "1 пара"
+                                        activeCount in 2..4 -> "$activeCount пары"
                                         else -> "$activeCount пар"
                                     }
+                                    /* Old wording removed: a group may only appear in the session calendar. */
                                     Text(
                                         text = (if (course != null) "$course курс · " else "") + pairText,
                                         style = MaterialTheme.typography.bodySmall,
