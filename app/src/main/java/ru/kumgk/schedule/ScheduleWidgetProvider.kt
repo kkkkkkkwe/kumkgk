@@ -36,6 +36,10 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
     }
 
     private fun refreshInBackground(context: Context) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastFetchAt.get() < 15_000 && lastFetchAt.get() != 0L) return
+        if (!refreshing.compareAndSet(false, true)) return
+        lastFetchAt.set(now)
         val pendingResult = goAsync()
         Thread {
             try {
@@ -52,13 +56,16 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
             } catch (_: Exception) {
             } finally {
                 updateAllWidgets(context.applicationContext)
+                refreshing.set(false)
                 pendingResult.finish()
             }
         }.start()
     }
 
     companion object {
-        const val ACTION_WIDGET_REFRESH = "ru.kumgk.schedule.ACTION_WIDGET_REFRESH"
+        private val refreshing = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val lastFetchAt = java.util.concurrent.atomic.AtomicLong(0)
+        const val ACTION_WIDGET_REFRESH = "ru.kumgk.schedule.next.ACTION_WIDGET_REFRESH"
 
         fun updateAllWidgets(ctx: Context) {
             val mgr = AppWidgetManager.getInstance(ctx)

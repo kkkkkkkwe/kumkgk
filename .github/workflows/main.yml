@@ -1,7 +1,7 @@
 name: Build and verify Android
 on:
   push:
-    branches: [main, 'fix/kgk-android-schedule-20261221']
+    branches: [main, 'fix/kgk-android-schedule-20261221', 'preview/android-schedule-20261226']
   pull_request:
   workflow_dispatch:
 
@@ -21,7 +21,7 @@ jobs:
         with:
           gradle-version: '8.7'
       - name: Test and build tracked sources
-        run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon --max-workers=2
+        run: gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease :app:lintDebug --no-daemon --max-workers=2
       - name: Verify the binary matches tracked app metadata
         shell: bash
         run: |
@@ -39,4 +39,11 @@ jobs:
         with:
           name: KumGK-debug-${{ github.sha }}
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Keep unsigned release for private signing (not installable)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KumGK-unsigned-release-${{ github.sha }}
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error

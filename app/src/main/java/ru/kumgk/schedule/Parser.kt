@@ -39,6 +39,8 @@ data class LessonSlot(
     val isCustomTime: Boolean,
     val label: String = "",
     val groups: List<String> = emptyList(),
+    val sourceIncomplete: Boolean = false,
+    val sourceBuilding: String? = null,
 )
 
 data class Schedule(
@@ -47,6 +49,7 @@ data class Schedule(
     val weekdayText: String,
     val bells: List<BellPeriod>,
     val groups: Map<String, List<LessonSlot>>,
+    val sourceIncomplete: Boolean = false,
 )
 
 data class DirectorySlot(
@@ -92,19 +95,43 @@ data class LiveStatus(
 object Net {
     const val KUMGK_URL = "https://kumgk.ru/raspisanie-zanyatij"
 
-    fun fetch(): String {
-        val c = URL(KUMGK_URL).openConnection() as HttpURLConnection
-        c.instanceFollowRedirects = true
-        c.connectTimeout = 15000
-        c.readTimeout = 20000
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) KumGKSchedule/2.1")
-        c.setRequestProperty("Accept", "text/html,application/xhtml+xml")
-        try {
-            if (c.responseCode != 200) throw IOException("HTTP " + c.responseCode)
-            return c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-        } finally {
-            c.disconnect()
+    fun fetch(): String = fetchPage(KUMGK_URL)
+    fun fetchSession(): String = fetchPage(Parser.SESSION_URL)
+
+    private fun fetchPage(initial: String): String {
+        var url = URL(initial)
+        repeat(4) {
+            require(url.protocol == "https" && url.host.lowercase() in setOf("kumgk.ru", "www.kumgk.ru") &&
+                url.port in setOf(-1, 443) && url.userInfo == null) { "Неизвестный адрес источника" }
+            val c = url.openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = false
+            c.connectTimeout = 15000
+            c.readTimeout = 20000
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) KumGKSchedule/2.5")
+            c.setRequestProperty("Accept", "text/html,application/xhtml+xml")
+            try {
+                val status = c.responseCode
+                if (status in setOf(301, 302, 303, 307, 308)) {
+                    url = URL(url, c.getHeaderField("Location") ?: throw IOException("Нет адреса перенаправления"))
+                } else {
+                    if (status != 200) throw IOException("HTTP $status")
+                    val limit = 8 * 1024 * 1024
+                    if (c.contentLengthLong > limit) throw IOException("Слишком большой документ")
+                    return c.inputStream.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(16384)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            if (out.size() + count > limit) throw IOException("Слишком большой документ")
+                            out.write(buffer, 0, count)
+                        }
+                        out.toString("UTF-8")
+                    }
+                }
+            } finally { c.disconnect() }
         }
+        throw IOException("Слишком много перенаправлений")
     }
 }
 
@@ -334,13 +361,15 @@ object Parser {
                 val parsed = parseDay(date, headers + data)
                 if (parsed.groups.isEmpty()) return
                 val old = days[date]
-                days[date] = if (old == null) parsed else old.copy(groups = old.groups + parsed.groups)
+                days[date] = if (old == null) parsed else old.copy(groups = old.groups + parsed.groups, sourceIncomplete = old.sourceIncomplete || parsed.sourceIncomplete || old.groups.keys.any { it in parsed.groups })
             }
             for (row in rows) {
                 val cells = row.children().toList().filter { it.tagName() == "td" || it.tagName() == "th" }
                 val first = cells.firstOrNull()?.text()?.trim().orEmpty()
                 if (cells.size == 1) {
-                    readDate(first)?.let { flush(); data.clear(); day = it }
+                    val marked = readDate(first)
+                    if (marked != null) { flush(); data.clear(); day = marked }
+                    else if (headers.isNotEmpty() && Regex("""^\d+[\p{L}\p{N}]+[-.]\d{2}$""").matches(normGroup(first))) data.add(row)
                     continue
                 }
                 if ((first.isBlank() || first.equals("Группа", true)) && cells.any { pairHeaderRe.containsMatchIn(it.text()) }) {
@@ -369,10 +398,14 @@ object Parser {
         val bells = mutableListOf<BellPeriod>()
         var columnMetas = emptyList<ColumnMeta>()
         val groups = linkedMapOf<String, List<LessonSlot>>()
+        var incomplete = false
 
         for (row in rows) {
             val cells = row.select("> th, > td").ifEmpty { row.select("th, td") }
-            if (cells.size < 2) continue
+            if (cells.size < 2) {
+                if (cells.size == 1) incomplete = true
+                continue
+            }
 
             val firstCellText = cells[0].text().replace('\u00A0', ' ').replace(Regex("""\s+"""), " ").trim()
             if (firstCellText.isEmpty() || firstCellText.equals("Группа", ignoreCase = true)) {
@@ -445,6 +478,7 @@ object Parser {
                             isEmpty = true,
                             isCustomTime = false,
                             label = slotLabel,
+                            sourceIncomplete = cell == null,
                         ),
                     )
                     continue
@@ -484,6 +518,7 @@ object Parser {
                 val title = textFragments.firstOrNull()
                     ?: if (teachers.isNotEmpty()) "Занятие" else rawJoined
                 val details = textFragments.drop(1)
+                val corpora = NativeInsights.publishedBuilding(rawJoined)
                 val combinedRawRoom = rawRoom.ifEmpty {
                     listOf(room, building).filter { it.isNotEmpty() }.joinToString(" · ")
                 }
@@ -502,15 +537,17 @@ object Parser {
                         isEmpty = false,
                         isCustomTime = isCustomTime,
                         label = slotLabel,
+                        sourceBuilding = if (corpora == building) null else corpora,
                     ),
                 )
             }
 
+            if (groups.containsKey(groupName)) incomplete = true
             groups[groupName] = slots
         }
 
         val finalBells = bells.ifEmpty { defaultBells }
-        return Schedule(date, dateText, weekdayText, finalBells, groups)
+        return Schedule(date, dateText, weekdayText, finalBells, groups, incomplete || bells.isEmpty())
     }
 }
 
@@ -823,11 +860,13 @@ object ScheduleHelpers {
                     if (inferredBld.isNotEmpty()) teacherBuilding.putIfAbsent(key, inferredBld)
                     teacherMap.getOrPut(key) { mutableListOf() }.add(dirSlot)
                 }
-                if (slot.rawRoom.isNotEmpty()) {
-                    val key = slot.rawRoom.lowercase()
-                    roomDisplay.putIfAbsent(key, slot.rawRoom)
-                    if (inferredBld.isNotEmpty()) roomBuilding.putIfAbsent(key, inferredBld)
-                    roomMap.getOrPut(key) { mutableListOf() }.add(dirSlot)
+                if (slot.rawRoom.isNotEmpty() || slot.room.isNotEmpty()) {
+                    val building = NativeInsights.confirmedBuilding(slot)
+                    val name = if (slot.sourceBuilding != null) listOf(slot.room, building).filter { it.isNotBlank() }.joinToString(" · ") else slot.rawRoom.ifEmpty { slot.room }
+                    val key = NativeInsights.roomKey(slot.room.ifEmpty { name }) + "|" + NativeInsights.buildingKey(building)
+                    roomDisplay.putIfAbsent(key, name)
+                    if (building.isNotEmpty()) roomBuilding.putIfAbsent(key, building)
+                    roomMap.getOrPut(key) { mutableListOf() }.add(dirSlot.copy(building = building))
                 }
             }
         }
@@ -970,26 +1009,7 @@ object ScheduleHelpers {
         }
     }
 
-    fun findFreeRooms(schedule: Schedule?, pairNumber: Int): List<Pair<String, String>> {
-        if (schedule == null) return emptyList()
-        val allRooms = linkedMapOf<String, Pair<String, String>>()
-        val busyKeys = mutableSetOf<String>()
-        for ((_, slots) in schedule.groups) {
-            for (slot in slots) {
-                if (slot.isEmpty || slot.rawRoom.isEmpty()) continue
-                val key = slot.rawRoom.lowercase()
-                val bld = inferBuilding(slot.room.ifEmpty { slot.rawRoom }, slot.building)
-                allRooms.putIfAbsent(key, slot.rawRoom to bld)
-                if (slot.pairNumber == pairNumber) {
-                    busyKeys.add(key)
-                }
-            }
-        }
-        return allRooms
-            .filterKeys { !busyKeys.contains(it) }
-            .values
-            .sortedWith(Comparator { a, b -> a.first.compareTo(b.first, ignoreCase = true) })
-    }
+
 }
 
 enum class SlotDiffKind {
@@ -1026,8 +1046,8 @@ object ScheduleSnapshotStore {
                 s.title,
                 s.rawRoom.ifEmpty { s.room },
                 bld,
-                s.teachers.joinToString(","),
-                s.groups.joinToString(","),
+                s.teachers.sorted().joinToString(","),
+                s.groups.sorted().joinToString(","),
             ).joinToString("|")
         }
     }
@@ -1094,13 +1114,14 @@ object ScheduleSnapshotStore {
         if (prevSlots == null || currSlots == null) return ScheduleDiffResult()
         val prevMap = prevSlots.associateBy { it.pairNumber }
         val currMap = currSlots.associateBy { it.pairNumber }
-        val allPairs = (prevMap.keys + currMap.keys).distinct().sorted()
+        val allPairs = (prevMap.keys intersect currMap.keys).sorted()
         val byPair = linkedMapOf<Int, SlotDiff>()
         val items = mutableListOf<SlotDiff>()
 
         for (pairNum in allPairs) {
             val prev = prevMap[pairNum]
             val curr = currMap[pairNum]
+            if (prev?.sourceIncomplete == true || curr?.sourceIncomplete == true) continue
             val pairTitle = ScheduleHelpers.formatPairTitle(pairNum, curr?.label?.ifEmpty { prev?.label.orEmpty() } ?: prev?.label.orEmpty())
             val prevActive = prev != null && !prev.isEmpty
             val currActive = curr != null && !curr.isEmpty
@@ -1146,20 +1167,25 @@ object ScheduleSnapshotStore {
                     badges.add("Смена кабинета")
                     parts.add("Кабинет: ${prevRoom.ifEmpty { "—" }} → ${currRoom.ifEmpty { "—" }}")
                 }
+                if (NativeInsights.buildingKey(prev.building) != NativeInsights.buildingKey(curr.building) &&
+                    "Смена кабинета" !in badges) {
+                    badges.add("Смена корпуса")
+                    parts.add("Корпус: ${prev.building.ifEmpty { "—" }} → ${curr.building.ifEmpty { "—" }}")
+                }
                 if (prev.timeSpan != curr.timeSpan) {
                     badges.add("Новое время")
                     parts.add("Время: ${prev.timeSpan.ifEmpty { "—" }} → ${curr.timeSpan.ifEmpty { "—" }}")
                 }
                 if (isTeacherMode) {
-                    val g1 = prev.groups.joinToString(", ")
-                    val g2 = curr.groups.joinToString(", ")
+                    val g1 = prev.groups.sorted().joinToString(", ")
+                    val g2 = curr.groups.sorted().joinToString(", ")
                     if (g1 != g2) {
                         badges.add("Другие группы")
                         parts.add("Группы: ${g1.ifEmpty { "—" }} → ${g2.ifEmpty { "—" }}")
                     }
                 } else {
-                    val t1 = prev.teachers.joinToString(", ")
-                    val t2 = curr.teachers.joinToString(", ")
+                    val t1 = prev.teachers.sorted().joinToString(", ")
+                    val t2 = curr.teachers.sorted().joinToString(", ")
                     if (t1 != t2) {
                         badges.add("Замена преподавателя")
                         parts.add("Преподаватель: ${t1.ifEmpty { "—" }} → ${t2.ifEmpty { "—" }}")
@@ -1178,7 +1204,24 @@ object ScheduleSnapshotStore {
                 }
             }
         }
-        return ScheduleDiffResult(byPair = byPair, items = items)
+        // Only a unique before/after identity at an explicitly vacated destination is a move.
+        fun identity(s: LessonSlot) = listOf(s.title, s.teachers.sorted(), s.groups.sorted())
+        val source = prevSlots.filter { !it.isEmpty }.groupBy(::identity)
+        val target = currSlots.filter { !it.isEmpty }.groupBy(::identity)
+        val moves = mutableMapOf<Int, SlotDiff>()
+        val replaced = mutableSetOf<Int>()
+        for (diff in items.filter { it.kind == SlotDiffKind.REMOVED }) {
+            val a = prevMap[diff.pairNumber] ?: continue
+            val key = identity(a)
+            if (source[key]?.size != 1 || target[key]?.size != 1) continue
+            val dst = target.getValue(key).single()
+            if (byPair[dst.pairNumber]?.kind != SlotDiffKind.ADDED) continue
+            replaced.add(a.pairNumber)
+            moves[dst.pairNumber] = SlotDiff(dst.pairNumber, ScheduleHelpers.formatPairTitle(dst.pairNumber, dst.label),
+                SlotDiffKind.CHANGED, listOf("Перенос пары"), a.title + ": " + a.timeSpan + " → " + dst.timeSpan)
+        }
+        val confirmed = items.filterNot { it.pairNumber in replaced }.map { moves[it.pairNumber] ?: it }
+        return ScheduleDiffResult(byPair = confirmed.associateBy { it.pairNumber }, items = confirmed)
     }
 
     fun recordAndCompute(
@@ -1191,9 +1234,10 @@ object ScheduleSnapshotStore {
         if (entity.isBlank()) return ScheduleDiffResult() to false
         val prefs = ctx.getSharedPreferences(PREF_DIFFS, android.content.Context.MODE_PRIVATE)
         val snapKey = "${dateKey}_${role.name}_$entity"
-        val currJsonKey = "curr_$snapKey"
-        val prevJsonKey = "prev_$snapKey"
-        val dismissedKey = "dis_$snapKey"
+        // Keep old snapshots, but don't treat pre-v2 incomplete/cached rows as verified baselines.
+        val currJsonKey = "curr_verified2_$snapKey"
+        val prevJsonKey = "prev_verified2_$snapKey"
+        val dismissedKey = "dis_verified2_$snapKey"
 
         val oldCurr = fromJson(prefs.getString(currJsonKey, null))
         val newJson = toJson(slots)
@@ -1228,7 +1272,7 @@ object ScheduleSnapshotStore {
     fun dismissDiff(ctx: android.content.Context, dateKey: String, role: UserRole, entity: String) {
         if (entity.isBlank()) return
         val prefs = ctx.getSharedPreferences(PREF_DIFFS, android.content.Context.MODE_PRIVATE)
-        prefs.edit().putBoolean("dis_${dateKey}_${role.name}_$entity", true).apply()
+        prefs.edit().putBoolean("dis_verified2_${dateKey}_${role.name}_$entity", true).apply()
     }
 }
 
@@ -1255,6 +1299,21 @@ val APPROVED_TEACHER_ACCOUNTS = listOf(
     "Якшибаева И.И.",
     "Яппаров Ф.К.",
 )
+
+private fun readBoundedJsonBody(input: java.io.InputStream?): String {
+    if (input == null) return ""
+    return input.use {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val n = it.read(buffer)
+            if (n < 0) break
+            if (out.size() + n > 2 * 1024 * 1024) throw IOException("Слишком большой ответ сервера")
+            out.write(buffer,0,n)
+        }
+        out.toString("UTF-8")
+    }
+}
 
 object TeacherAuthClient {
     private const val BASE_URL = "https://kumkgk-web.vercel.app"
@@ -1307,7 +1366,7 @@ object TeacherAuthClient {
     private fun readJsonResponse(conn: HttpURLConnection): Pair<Int, org.json.JSONObject> {
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        val text = readBoundedJsonBody(stream)
         val obj = try {
             if (text.isNotBlank()) org.json.JSONObject(text) else org.json.JSONObject()
         } catch (_: Exception) {
@@ -1319,6 +1378,7 @@ object TeacherAuthClient {
     fun checkSession(ctx: android.content.Context): String? {
         val cookie = readCookie(ctx) ?: return null
         val conn = (URL("$BASE_URL/api/teacher-auth").openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "GET"
             connectTimeout = 10000
             readTimeout = 12000
@@ -1349,6 +1409,7 @@ object TeacherAuthClient {
 
     fun login(ctx: android.content.Context, teacher: String, personalCode: String): Result<String> {
         val conn = (URL("$BASE_URL/api/teacher-auth").openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 12000
@@ -1388,6 +1449,7 @@ object TeacherAuthClient {
         clearSession(ctx)
         if (cookie.isNullOrBlank()) return
         val conn = (URL("$BASE_URL/api/teacher-auth").openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 8000
@@ -1414,6 +1476,7 @@ object TeacherAuthClient {
         val cookie = readCookie(ctx)
             ?: return Result.failure(IOException("Сессия преподавателя истекла. Войдите заново."))
         val conn = (URL("$BASE_URL/api/teacher-announcement").openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 12000
@@ -1464,6 +1527,7 @@ object AiClient {
     ): Result<String> {
         val url = URL("$BASE_URL/api/ai")
         val conn = (url.openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 15000
@@ -1501,7 +1565,7 @@ object AiClient {
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val body = readBoundedJsonBody(stream)
             val json = runCatching { org.json.JSONObject(body) }.getOrNull()
             if (code in 200..299) {
                 val reply = json?.optString("reply", "").orEmpty().trim()

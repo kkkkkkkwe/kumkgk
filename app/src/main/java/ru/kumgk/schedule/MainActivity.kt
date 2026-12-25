@@ -206,6 +206,7 @@ fun KgkApp(ctx: Context) {
     }
     var fetchedAtMs by remember { mutableLongStateOf(prefs.getLong("at", 0L)) }
     var publication by remember { mutableStateOf<List<Schedule>>(emptyList()) }
+    var sessionPublication by remember { mutableStateOf<SessionPublication?>(null) }
     var selectedDate by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
 
     var activeTab by remember { mutableStateOf(AppTab.SCHEDULE) }
@@ -222,8 +223,12 @@ fun KgkApp(ctx: Context) {
     var directoryFilter by remember { mutableStateOf(DirFilter.ALL) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val collegeToday = java.time.Instant.ofEpochMilli(nowMillis).atZone(Parser.collegeZone).toLocalDate()
-    val schedule = remember(publication, selectedDate, collegeToday) {
-        publication.firstOrNull { it.date?.toString() == selectedDate } ?: Parser.selectDay(publication, collegeToday)
+    val chosenDate = selectedDate?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: collegeToday
+    val availableDates = remember(publication, collegeToday, chosenDate) { (publication.mapNotNull { it.date } + collegeToday + chosenDate).distinct().sorted() }
+    val schedule = remember(publication, chosenDate) {
+        publication.firstOrNull { it.date == chosenDate } ?: if (publication.isEmpty()) null else Schedule(chosenDate,
+            chosenDate.format(java.time.format.DateTimeFormatter.ofPattern("dd MMMM yyyy", java.util.Locale.forLanguageTag("ru"))),
+            chosenDate.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.forLanguageTag("ru")), emptyList(), emptyMap())
     }
 
 
@@ -241,6 +246,7 @@ fun KgkApp(ctx: Context) {
     var bgError by remember { mutableStateOf("") }
 
     val scheduleListState = rememberLazyListState()
+    LaunchedEffect(chosenDate) { scheduleListState.scrollToItem(0) }
     val scope = rememberCoroutineScope()
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -379,6 +385,7 @@ fun KgkApp(ctx: Context) {
     fun loadSchedule() {
         if (loading) return
         loading = true
+        sessionPublication = null
         scope.launch {
             var receivedPage = false
             try {
@@ -407,6 +414,13 @@ fun KgkApp(ctx: Context) {
                 }
                 diffRefreshTick += 1
                 ScheduleWidgetProvider.updateAllWidgets(ctx)
+                // Independently refresh the session source; ordinary lessons are usable even if it fails.
+                scope.launch {
+                    val updated = withContext(Dispatchers.IO) {
+                        runCatching { NativeInsights.parseSession(Net.fetchSession(), System.currentTimeMillis()) }.getOrNull()
+                    }
+                    if (fetchedAtMs == ts && !isOffline && statusMessage.isBlank()) sessionPublication = updated
+                }
             } catch (_: Exception) {
                 val cached = prefs.getString("html", null)
                 if (publication.isEmpty() && cached != null) {
@@ -480,7 +494,7 @@ fun KgkApp(ctx: Context) {
     ) {
         val c = LocalKgkColors.current
         val hasCustomBg = customBgBitmap != null
-        val allGroupNames = remember(schedule) { schedule?.groups?.keys?.toList().orEmpty() }
+        val allGroupNames = remember(publication) { publication.flatMap { it.groups.keys }.distinct().sorted() }
         val activeGroupName = remember(selectedGroup, allGroupNames) {
             selectedGroup ?: allGroupNames.firstOrNull()
         }
@@ -494,9 +508,10 @@ fun KgkApp(ctx: Context) {
             activeGroupName.orEmpty()
         }
         val diffDateKey = schedule?.date?.toString() ?: schedule?.dateText.orEmpty().ifEmpty { "nodate" }
-        val scheduleDiffResult = remember(schedule, userRole, activeEntity, diffRefreshTick) {
+        val verifiedDiff = NativeInsights.canTrack(schedule, activeEntity, userRole, nowMillis, fetchedAtMs, isOffline || loading || statusMessage.isNotEmpty())
+        val scheduleDiffResult = remember(schedule, userRole, activeEntity, diffRefreshTick, verifiedDiff, fetchedAtMs) {
             val sch = schedule
-            if (sch == null || activeEntity.isEmpty() || (userRole == UserRole.STUDENT && !sch.groups.containsKey(activeEntity))) {
+            if (sch == null || !verifiedDiff) {
                 ScheduleDiffResult()
             } else {
                 val slots = if (userRole == UserRole.TEACHER) {
@@ -688,20 +703,8 @@ fun KgkApp(ctx: Context) {
                             }
                         }
 
-                        if (activeTab == AppTab.SCHEDULE && publication.size > 1) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                publication.forEach { day ->
-                                    val d = day.date
-                                    if (d != null) FilterChipButton(
-                                        label = "${d.dayOfMonth}.${d.monthValue.toString().padStart(2, '0')}",
-                                        selected = schedule?.date == d,
-                                        onClick = { selectedDate = d.toString() },
-                                    )
-                                }
-                            }
+                        if (activeTab == AppTab.SCHEDULE) {
+                            CalendarRail(availableDates, chosenDate) { selectedDate = it }
                         }
                         if (loading && schedule != null) {
                             LinearProgressIndicator(
@@ -780,6 +783,9 @@ fun KgkApp(ctx: Context) {
                                 noticeFeedback = noticeFeedback,
                                 onClearNoticeFeedback = { noticeFeedback = "" },
                                 listState = scheduleListState,
+                                publication = publication,
+                                onChooseDate = { selectedDate = it },
+                                onSwipeDay = { delta -> availableDates.getOrNull(availableDates.indexOf(chosenDate) + delta)?.let { selectedDate = it.toString() } },
                             )
 
                             AppTab.GROUPS -> GroupsScreen(
@@ -798,8 +804,16 @@ fun KgkApp(ctx: Context) {
                                 schedule = schedule,
                                 initialQuery = directoryQuery,
                                 initialFilter = directoryFilter,
+                                allGroups = publication.flatMap { it.groups.keys }.distinct(),
+                                nowMillis = nowMillis,
+                                fetchedAtMs = fetchedAtMs,
+                                isOffline = isOffline || loading || statusMessage.isNotEmpty(),
+                                sessions = sessionPublication,
                                 onJumpToGroup = { g ->
                                     selectGroup(g)
+                                    if (schedule?.groups?.containsKey(g) != true) {
+                                        selectedDate = Parser.selectDay(publication.filter { g in it.groups }, collegeToday)?.date?.toString()
+                                    }
                                     switchRole(UserRole.STUDENT)
                                     activeTab = AppTab.SCHEDULE
                                 },
@@ -812,7 +826,7 @@ fun KgkApp(ctx: Context) {
                             )
                             AppTab.AI -> {
                                 val aiEntity = (if (userRole == UserRole.TEACHER) selectedTeacher else activeGroupName).orEmpty()
-                                val aiContext = remember(schedule, userRole, aiEntity, nowMillis) {
+                                val aiContext = remember(schedule, userRole, aiEntity, nowMillis, sessionPublication, fetchedAtMs, loading, isOffline, statusMessage) {
                                     val sc = schedule
                                     if (sc == null) {
                                         "Расписание ещё не загружено."
@@ -859,7 +873,7 @@ fun KgkApp(ctx: Context) {
                                             val sp = ScheduleHelpers.parseSpanMinutes(b.timeSpan)
                                             sp != null && nowMins in sp.first until sp.second
                                         }?.pairNumber ?: sc.bells.firstOrNull()?.pairNumber ?: 1
-                                        val free = ScheduleHelpers.findFreeRooms(sc, nowPair)
+                                        val free = NativeInsights.verifiedFreeRooms(sc, nowPair, nowMillis, fetchedAtMs, isOffline || loading || statusMessage.isNotBlank(), sessionPublication)
                                         if (free.isNotEmpty()) {
                                             val roomList = free.take(18).joinToString(", ") { (r, b) ->
                                                 listOf(r, b).filter { it.isNotBlank() }.joinToString(" ")

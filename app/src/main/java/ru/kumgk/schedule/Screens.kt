@@ -523,6 +523,9 @@ fun ScheduleScreen(
     noticeFeedback: String = "",
     onClearNoticeFeedback: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
+    onSwipeDay: (Int) -> Unit = {},
+    publication: List<Schedule> = emptyList(),
+    onChooseDate: (String) -> Unit = {},
 ) {
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     val c = LocalKgkColors.current
@@ -620,8 +623,10 @@ fun ScheduleScreen(
 
     val today = remember(nowMillis) { LocalDate.now(Parser.collegeZone) }
     val nowTime = remember(nowMillis) { LocalTime.now(Parser.collegeZone) }
-    val liveStatus = remember(schedule, rawSlots, nowMillis) {
-        ScheduleHelpers.computeLiveStatus(schedule, rawSlots, today, nowTime)
+    val liveStatus = remember(schedule, rawSlots, nowMillis, isOffline, statusMessage) {
+        if (isOffline || statusMessage.isNotEmpty()) LiveStatus(LiveKind.UNKNOWN, "Сохранённое расписание", "Текущий статус не подтверждён", null, null, 0)
+        else if (schedule.sourceIncomplete || rawSlots?.any { it.sourceIncomplete } == true) LiveStatus(LiveKind.UNKNOWN, "Неполное расписание", "Текущий статус не подтверждён", null, null, 0)
+        else ScheduleHelpers.computeLiveStatus(schedule, rawSlots, today, nowTime)
     }
     val isToday = schedule.date == today
     val nowMins = nowTime.hour * 60 + nowTime.minute
@@ -636,7 +641,7 @@ fun ScheduleScreen(
             ScheduleHelpers.parseSpanMinutes(slot.timeSpan)?.let { slot to it }
         }
     }
-    val isLiveDay = isToday && lessonSpans.isNotEmpty()
+    val isLiveDay = isToday && !isOffline && statusMessage.isEmpty() && !schedule.sourceIncomplete && rawSlots?.none { it.sourceIncomplete } == true && lessonSpans.isNotEmpty()
     val current = if (isLiveDay) {
         lessonSpans.firstOrNull { nowMins in it.second.first until it.second.second }
     } else null
@@ -671,7 +676,7 @@ fun ScheduleScreen(
 
     val dayStart = lessonSpans.firstOrNull()?.second?.first ?: 0
     val dayEnd = lessonSpans.lastOrNull()?.second?.second ?: 0
-    val dayPercent = if (isToday && dayEnd > dayStart) {
+    val dayPercent = if (isLiveDay && dayEnd > dayStart) {
         (((nowMins - dayStart).toFloat() / (dayEnd - dayStart).toFloat()).coerceIn(0f, 1f) * 100f).roundToInt()
     } else 0
 
@@ -696,14 +701,20 @@ fun ScheduleScreen(
             (if (hasDiffCard) 1 else 0) +
             (if (hasFavStrip) 1 else 0) +
             (if (hasDefaultPrompt) 1 else 0) +
-            1 // Hero panel
+            2 + (if (schedule.date != null) 1 else 0) // Refresh, hero and weekly panels
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize().then(scheduleGestures(listState, loading, onRefresh, onSwipeDay)),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        item(key = "pull_refresh_hint") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(if (loading) "Обновляем…" else "↓ Потяните вниз", color = c.textSecondary, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onRefresh, enabled = !loading) { Text("Обновить", color = c.accent) }
+            }
+        }
         if (hasOfflineBar) {
             item(key = "offline_bar") {
                 Surface(
@@ -910,11 +921,10 @@ fun ScheduleScreen(
 
         if (hasFavStrip) {
             item(key = "favorites_strip") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     activeFavorites.forEach { fav ->
                         FilterChipButton(
@@ -953,7 +963,7 @@ fun ScheduleScreen(
                 focusRoom = focusSlot?.let { it.room.ifEmpty { it.rawRoom } }?.takeIf { it.isNotEmpty() },
                 focusBuilding = focusBuilding,
                 dayPercent = dayPercent,
-                hasDayBar = lessonSpans.isNotEmpty() && dayEnd > dayStart,
+                hasDayBar = !isOffline && statusMessage.isEmpty() && !schedule.sourceIncomplete && rawSlots?.none { it.sourceIncomplete } == true && lessonSpans.isNotEmpty() && dayEnd > dayStart,
                 firstTime = firstTime,
                 lastTime = lastTime,
                 onFocusClick = {
@@ -964,6 +974,10 @@ fun ScheduleScreen(
                     }
                 },
             )
+        }
+
+        schedule.date?.let { date ->
+            item(key = "weekly") { WeeklyOverview(date, publication, effectiveGroup, effectiveTeacher.takeIf { isTeacherMode }, isOffline, onChooseDate) }
         }
 
         // TIMELINE LESSON LIST
@@ -1025,14 +1039,14 @@ fun ScheduleScreen(
                         val gap = ScheduleHelpers.computeBreakBetween(prevSlot.timeSpan, slot.timeSpan)
                         if (gap != null) {
                             val (bStart, bEnd, bMins) = gap
-                            val isBreakNow = isToday && nowMins in bStart until bEnd
+                            val isBreakNow = isLiveDay && nowMins in bStart until bEnd
                             val spanSlot = ScheduleHelpers.parseSpanMinutes(slot.timeSpan)
                             val isPastGap = isToday && spanSlot != null && nowMins >= spanSlot.second
                             val transition = ScheduleHelpers.computeCampusTransition(prevSlot, slot, bMins)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 60.dp, top = 4.dp, bottom = 6.dp),
+                                    .padding(start = 64.dp, top = 4.dp, bottom = 6.dp),
                             ) {
                                 val breakWord = if (bMins >= 25) "Большая перемена $bMins мин" else "Перемена $bMins мин"
                                 val remText = if (isBreakNow) {
@@ -1061,13 +1075,10 @@ fun ScheduleScreen(
                     }
 
                     val span = ScheduleHelpers.parseSpanMinutes(slot.timeSpan)
-                    val isNow = !slot.isEmpty && isToday && current?.first == slot
-                    val isNext = !slot.isEmpty && isToday && current == null && upcoming?.first == slot
-                    val isHalfBreak = !slot.isEmpty && isToday && liveStatus.kind == LiveKind.BREAK && liveStatus.isHalfBreak && liveStatus.activePairNumber == slot.pairNumber
+                    val isNow = !slot.isEmpty && isLiveDay && current?.first == slot
+                    val isNext = !slot.isEmpty && isLiveDay && current == null && upcoming?.first == slot
+                    val isHalfBreak = !slot.isEmpty && isLiveDay && liveStatus.kind == LiveKind.BREAK && liveStatus.isHalfBreak && liveStatus.activePairNumber == slot.pairNumber
                     val isPast = isToday && span != null && nowMins >= span.second
-                    val pct = if (isNow && span != null) {
-                        (((nowMins - span.first).toFloat() / (span.second - span.first).coerceAtLeast(1).toFloat()) * 100f).toInt().coerceIn(0, 100)
-                    } else 0
                     val slotNoteKey = "${notePrefix}_${slot.pairNumber}"
                     val slotNote = notesMap[slotNoteKey].orEmpty()
                     val slotDiff = scheduleDiff.byPair[slot.pairNumber]
@@ -1082,8 +1093,8 @@ fun ScheduleScreen(
                         // Left time column
                         Column(
                             modifier = Modifier
-                                .width(48.dp)
-                                .padding(top = 14.dp)
+                                .width(52.dp)
+                                .padding(top = 12.dp)
                                 .alpha(if (isPast && !isNow) 0.5f else 1f),
                             horizontalAlignment = Alignment.End,
                         ) {
@@ -1091,13 +1102,17 @@ fun ScheduleScreen(
                                 text = startStr,
                                 fontFamily = ManropeFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                softWrap = false,
                                 color = if (isNow || isNext) c.accent else c.text,
                             )
                             if (endStr.isNotEmpty()) {
                                 Text(
                                     text = endStr,
                                     style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     color = c.textSecondary,
                                 )
                             }
@@ -1139,57 +1154,6 @@ fun ScheduleScreen(
                                     }
                                 }
 
-                                isPast && slotDiff == null && slotNote.isEmpty() -> {
-                                    Surface(
-                                        shape = RoundedCornerShape(18.dp),
-                                        color = c.surface,
-                                        border = BorderStroke(1.dp, c.border),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .alpha(0.6f),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = slot.title,
-                                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                                                    color = c.text,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    text = "Прошла" + if (slot.rawRoom.isNotEmpty()) ", ауд. ${slot.room.ifEmpty { slot.rawRoom }}" else "",
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                                    color = c.textSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .clickable {
-                                                        editingNoteKey = slotNoteKey
-                                                        editingNoteTitle = "${ScheduleHelpers.formatPairTitle(slot.pairNumber, slot.label)}: ${slot.title}"
-                                                        editingNoteText = slotNote
-                                                    },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Edit,
-                                                    contentDescription = "Добавить заметку",
-                                                    tint = c.textSecondary,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
                                 else -> {
                                     LessonCard(
                                         slot = slot,
@@ -1197,7 +1161,6 @@ fun ScheduleScreen(
                                         isHalfBreak = isHalfBreak,
                                         isPast = isPast,
                                         isNext = isNext,
-                                        progressPercent = pct,
                                         isTeacherMode = isTeacherMode,
                                         noteText = slotNote,
                                         slotDiff = slotDiff,
@@ -1357,7 +1320,6 @@ private fun LessonCard(
     isHalfBreak: Boolean,
     isPast: Boolean,
     isNext: Boolean,
-    progressPercent: Int,
     isTeacherMode: Boolean = false,
     noteText: String = "",
     slotDiff: SlotDiff? = null,
@@ -1372,6 +1334,7 @@ private fun LessonCard(
         animationSpec = tween(250),
         label = "cardBorder",
     )
+    var expanded by remember(slot) { mutableStateOf(false) }
     val innerBreak = remember(slot.halves) { ScheduleHelpers.getInnerBreak(slot.halves) }
     val navHint = remember(slot) { ScheduleHelpers.getRoomNavHint(slot) }
 
@@ -1448,7 +1411,7 @@ private fun LessonCard(
                     }
                 }
 
-                if (slot.details.isNotEmpty()) {
+                if (slot.details.isNotEmpty() && expanded) {
                     Spacer(Modifier.height(4.dp))
                     Text(
                         text = slot.details.joinToString(", "),
@@ -1457,7 +1420,7 @@ private fun LessonCard(
                     )
                 }
 
-                if ((isNow || isNext) && slot.halves.size > 1) {
+                if (expanded && slot.halves.size > 1) {
                     Spacer(Modifier.height(4.dp))
                     val breakTxt = if (innerBreak != null) ", перемена ${innerBreak.third} мин" else ""
                     Text(
@@ -1467,7 +1430,14 @@ private fun LessonCard(
                     )
                 }
 
-                if ((isTeacherMode && slot.groups.isNotEmpty()) || (!isTeacherMode && slot.teachers.isNotEmpty())) {
+                if (!expanded) {
+                    val people = (if (isTeacherMode) slot.groups else slot.teachers).joinToString(", ")
+                    if (people.isNotBlank()) Text(people, style = MaterialTheme.typography.bodySmall, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
+                    Text(if (expanded) "Свернуть подробности ▴" else "Подробнее ▾", color = c.accent)
+                }
+                if (expanded && ((isTeacherMode && slot.groups.isNotEmpty()) || (!isTeacherMode && slot.teachers.isNotEmpty()))) {
                     Spacer(Modifier.height(6.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1579,26 +1549,7 @@ private fun LessonCard(
                 }
             }
 
-            if (isNow) {
-                val pct by animateFloatAsState(
-                    targetValue = (progressPercent / 100f).coerceIn(0f, 1f),
-                    animationSpec = tween(450, easing = EditorialEasing),
-                    label = "cardProgress",
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .background(c.surfaceMuted),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(pct)
-                            .height(6.dp)
-                            .background(c.accent),
-                    )
-                }
-            }
+
         }
     }
 }
@@ -1754,7 +1705,8 @@ fun GroupsScreen(
 
 enum class DirFilter(val label: String) {
     ALL("Все"),
-    FREE_ROOMS("Без указанной пары"),
+    GROUPS("Группы"),
+    FREE_ROOMS("Свободные на пару"),
     TEACHERS("Преподаватели"),
     ROOMS("Аудитории"),
     BUILDING_1("Корпус 1"),
@@ -1766,113 +1718,106 @@ fun DirectoryScreen(
     schedule: Schedule?,
     initialQuery: String,
     initialFilter: DirFilter,
+    allGroups: List<String>,
+    nowMillis: Long,
+    fetchedAtMs: Long,
+    isOffline: Boolean,
+    sessions: SessionPublication?,
     onJumpToGroup: (String) -> Unit,
     onClearInitialQuery: () -> Unit = {},
 ) {
     val c = LocalKgkColors.current
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
     var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
-    var selectedEntry by remember(initialQuery) { mutableStateOf<DirectoryEntry?>(null) }
-    val bells = schedule?.bells?.ifEmpty { Parser.defaultBells } ?: Parser.defaultBells
+    // Hold only the identity, not an outdated copy of yesterday's schedule.
+    var selectedId by remember(initialQuery, schedule?.date) { mutableStateOf<String?>(null) }
+    var autoOpen by remember(initialQuery, schedule?.date) { mutableStateOf(initialQuery.isNotBlank()) }
+    val bells = schedule?.bells.orEmpty()
     var selectedFreePair by remember(bells) {
         mutableStateOf(bells.firstOrNull { it.pairNumber > 0 }?.pairNumber ?: 1)
     }
-
-    val (teachers, rooms) = remember(schedule) {
-        ScheduleHelpers.buildDirectoryIndex(schedule)
-    }
-
-    val freeRooms = remember(schedule, selectedFreePair, query, filter) {
+    val (teachers, rooms) = remember(schedule, sessions) { NativeInsights.directory(schedule, sessions) }
+    val groups = remember(allGroups) { allGroups.distinct().sorted() }
+    val ready = NativeInsights.canShowFreeRooms(schedule, nowMillis, fetchedAtMs, isOffline, sessions)
+    val freeRooms = remember(schedule, selectedFreePair, nowMillis, fetchedAtMs, isOffline, sessions, filter) {
         if (filter != DirFilter.FREE_ROOMS) emptyList()
-        else {
-            val q = query.trim().lowercase()
-            ScheduleHelpers.findFreeRooms(schedule, selectedFreePair).filter { (name, bld) ->
-                q.isEmpty() || name.lowercase().contains(q) || bld.lowercase().contains(q)
-            }
+        else NativeInsights.verifiedFreeRooms(schedule, selectedFreePair, nowMillis, fetchedAtMs, isOffline, sessions)
+    }
+
+    fun sameRoom(entry: DirectoryEntry, name: String, building: String): Boolean =
+        NativeInsights.roomKey(entry.name) == NativeInsights.roomKey(name) &&
+            NativeInsights.buildingKey(entry.building) == NativeInsights.buildingKey(building)
+
+    val eligibleRooms = rooms.filter { r ->
+        when (filter) {
+            DirFilter.BUILDING_1 -> NativeInsights.buildingKey(r.building) == "1"
+            DirFilter.BUILDING_2 -> NativeInsights.buildingKey(r.building) == "2"
+            DirFilter.FREE_ROOMS -> freeRooms.any { (name, bld) -> sameRoom(r, name, bld) }
+            DirFilter.ROOMS, DirFilter.ALL -> true
+            else -> false
         }
     }
-
-    val filteredTeachers = remember(teachers, query, filter) {
-        if (filter != DirFilter.ALL && filter != DirFilter.TEACHERS) emptyList()
-        else {
-            val q = query.trim().lowercase()
-            teachers.filter { t ->
-                q.isEmpty() || t.name.lowercase().contains(q) || t.slots.any {
-                    it.title.lowercase().contains(q) || it.group.lowercase().contains(q)
-                }
-            }
-        }
+    // Session-only classrooms may not occur in the ordinary directory.
+    val freeEntries = freeRooms.map { (name, bld) ->
+        rooms.firstOrNull { sameRoom(it, name, bld) }
+            ?: DirectoryEntry("free:" + NativeInsights.roomKey(name) + "|" + NativeInsights.buildingKey(bld), name, false, bld, emptyList())
     }
-
-    val filteredRooms = remember(rooms, query, filter) {
-        if (filter == DirFilter.TEACHERS || filter == DirFilter.FREE_ROOMS) emptyList()
-        else {
-            val q = query.trim().lowercase()
-            rooms.filter { r ->
-                val matchesCampus = when (filter) {
-                    DirFilter.BUILDING_1 -> r.building.contains("1")
-                    DirFilter.BUILDING_2 -> r.building.contains("2")
-                    else -> true
-                }
-                val matchesQ = q.isEmpty() || r.name.lowercase().contains(q) || r.slots.any {
-                    it.group.lowercase().contains(q) || it.title.lowercase().contains(q)
-                }
-                matchesCampus && matchesQ
-            }
-        }
+    val scopedRooms = if (filter == DirFilter.FREE_ROOMS) freeEntries else eligibleRooms
+    val scopedTeachers = if (filter in listOf(DirFilter.ALL, DirFilter.TEACHERS)) teachers else emptyList()
+    val scopedGroups = if (filter in listOf(DirFilter.ALL, DirFilter.GROUPS)) groups else emptyList()
+    val hits = remember(query, scopedGroups, scopedTeachers, scopedRooms) {
+        if (query.isBlank()) emptyList()
+        else NativeInsights.searchDirectory(query, scopedGroups, scopedTeachers, scopedRooms)
     }
+    val matchingGroups = if (query.isBlank()) scopedGroups else hits.filter { it.kind == "group" }.map { it.name }
+    val matchingTeachers = if (query.isBlank()) scopedTeachers else hits.filter { it.kind == "teacher" }.mapNotNull { it.entry }
+    val matchingRooms = if (query.isBlank()) scopedRooms else hits.filter { it.kind == "room" }.mapNotNull { it.entry }
 
-    val autoEntry = remember(initialQuery, filteredTeachers, filteredRooms) {
-        if (initialQuery.isNotEmpty()) {
-            val exactT = filteredTeachers.firstOrNull { it.name.equals(initialQuery, ignoreCase = true) }
-            val exactR = filteredRooms.firstOrNull { it.name.equals(initialQuery, ignoreCase = true) }
-            exactT ?: exactR
-        } else null
+    val autoEntry = if (autoOpen && initialQuery.isNotBlank() && query == initialQuery) {
+        (teachers + rooms).filter {
+            (if (filter == DirFilter.TEACHERS) it.isTeacher else !it.isTeacher) &&
+                it.name.equals(initialQuery, ignoreCase = true)
+        }.singleOrNull()
+    } else null
+    val activeDetail = (teachers + rooms + freeEntries).firstOrNull { it.id == selectedId } ?: autoEntry
+
+    fun availability(room: DirectoryEntry) =
+        NativeInsights.roomAvailability(schedule, room.name, room.building, nowMillis, fetchedAtMs, isOffline, sessions).label
+
+    val directoryListState = rememberLazyListState()
+    androidx.compose.runtime.LaunchedEffect(activeDetail?.id) {
+        if (activeDetail != null) directoryListState.animateScrollToItem(0)
     }
-    val activeDetail = selectedEntry ?: autoEntry
-
     LazyColumn(
+        state = directoryListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "dir_header") {
             Column {
-                Text(
-                    text = "Поиск",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = c.text,
-                )
+                Text("Поиск", style = MaterialTheme.typography.headlineLarge, color = c.text)
+                schedule?.dateText?.takeIf { it.isNotBlank() }?.let {
+                    Text("Преподаватели и аудитории на $it", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                }
                 Spacer(Modifier.height(10.dp))
                 EditorialSearchField(
                     value = query,
                     onValueChange = {
-                        query = it
-                        selectedEntry = null
-                        if (it.isEmpty() && initialQuery.isNotEmpty()) {
-                            onClearInitialQuery()
-                        }
+                        query = it; selectedId = null; autoOpen = false
+                        if (it.isEmpty() && initialQuery.isNotEmpty()) onClearInitialQuery()
                     },
-                    placeholder = "Фамилия или аудитория",
+                    placeholder = "Группа, преподаватель или аудитория",
                 )
                 Spacer(Modifier.height(10.dp))
-                val k1 = remember(rooms) { rooms.count { it.building.contains("1") } }
-                val k2 = remember(rooms) { rooms.count { it.building.contains("2") } }
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DirFilter.values().forEach { f ->
-                        val label = when (f) {
-                            DirFilter.BUILDING_1 -> "Корпус 1 ($k1)"
-                            DirFilter.BUILDING_2 -> "Корпус 2 ($k2)"
-                            else -> f.label
-                        }
-                        FilterChipButton(
-                            label = label,
-                            selected = filter == f,
-                            onClick = { filter = f },
-                        )
+                        FilterChipButton(label = f.label, selected = filter == f, onClick = {
+                            filter = f; selectedId = null; autoOpen = false
+                        })
                     }
                 }
             }
@@ -1885,133 +1830,95 @@ fun DirectoryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     bells.forEach { b ->
-                        FilterChipButton(
-                            label = ScheduleHelpers.formatPairTitle(b.pairNumber, b.label),
-                            selected = selectedFreePair == b.pairNumber,
-                            onClick = { selectedFreePair = b.pairNumber },
-                        )
+                        FilterChipButton(ScheduleHelpers.formatPairTitle(b.pairNumber, b.label),
+                            selectedFreePair == b.pairNumber, onClick = { selectedFreePair = b.pairNumber })
                     }
                 }
             }
-            if (freeRooms.isEmpty()) {
-                item(key = "free_empty") {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = c.surface,
-                        border = BorderStroke(1.dp, c.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "Нет кандидатов по обычному расписанию. Фактическая занятость неизвестна.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.textSecondary,
-                            modifier = Modifier.padding(24.dp),
-                        )
+            item(key = "free_title") {
+                Text(
+                    text = if (!ready) "Нет актуальных данных для проверки кабинетов"
+                    else "Без занятий на выбранной паре · ${matchingRooms.size}",
+                    style = MaterialTheme.typography.titleMedium, color = c.text,
+                )
+                Text("Только по опубликованному расписанию; не подтверждает фактическую занятость.",
+                    style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+            }
+        }
+
+        if (activeDetail != null) {
+            item(key = "dir_detail") {
+                DirectoryDetailCard(
+                    entry = activeDetail,
+                    bells = bells,
+                    availability = if (activeDetail.isTeacher) "" else availability(activeDetail),
+                    sessionLines = if (activeDetail.isTeacher) emptyList() else sessions?.events.orEmpty().filter {
+                        it.date == schedule?.date &&
+                        NativeInsights.roomKey(it.room) == NativeInsights.roomKey(activeDetail.name) &&
+                        (it.building.isBlank() || activeDetail.building.isBlank() ||
+                            NativeInsights.buildingKey(it.building) == NativeInsights.buildingKey(activeDetail.building))
+                    }.map {
+                        val time = it.start?.let(ScheduleHelpers::formatMinutesToTime) ?: "время не указано"
+                        val end = it.end?.let(ScheduleHelpers::formatMinutesToTime) ?: "окончание неизвестно"
+                        "Сессия · $time — $end · ${it.group} · ${it.title}"
+                    },
+                    onClose = {
+                        selectedId = null; autoOpen = false
+                        if (query == initialQuery && initialQuery.isNotEmpty()) query = ""
+                        onClearInitialQuery()
+                    },
+                    onJumpToGroup = onJumpToGroup,
+                )
+            }
+        }
+        if (matchingGroups.isNotEmpty()) {
+            item(key = "groups_title") { Text("Группы · ${matchingGroups.size}", style = MaterialTheme.typography.titleMedium, color = c.text) }
+            items(matchingGroups, key = { "group:$it" }) { name ->
+                Surface(
+                    onClick = { onJumpToGroup(name) }, shape = RoundedCornerShape(14.dp),
+                    color = c.surface, border = BorderStroke(1.dp, c.border), modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Groups, contentDescription = null, tint = c.accent, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = c.text)
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = c.textSecondary)
                     }
                 }
-            } else {
-                item(key = "free_title") {
+            }
+        }
+        if (matchingTeachers.isNotEmpty()) {
+            item(key = "teachers_title") { Text("Преподаватели · ${matchingTeachers.size}", style = MaterialTheme.typography.titleMedium, color = c.text) }
+            items(matchingTeachers, key = { "teacher:" + it.id }) { t ->
+                DirectoryEntryRow(entry = t, isSelected = activeDetail?.id == t.id,
+                    onClick = { selectedId = t.id; autoOpen = false })
+            }
+        }
+        if (matchingRooms.isNotEmpty()) {
+            if (filter != DirFilter.FREE_ROOMS) item(key = "rooms_title") {
+                Text("Аудитории · ${matchingRooms.size}", style = MaterialTheme.typography.titleMedium, color = c.text)
+            }
+            items(matchingRooms, key = { "room:" + it.id }) { r ->
+                DirectoryEntryRow(entry = r, isSelected = activeDetail?.id == r.id,
+                    availability = availability(r), onClick = { selectedId = r.id; autoOpen = false })
+            }
+        }
+        if (matchingTeachers.isEmpty() && matchingRooms.isEmpty() && matchingGroups.isEmpty()) {
+            item(key = "dir_empty") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp), color = c.surface,
+                    border = BorderStroke(1.dp, c.border), modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text(
-                        text = "Без указанной пары (занятость не подтверждена): ${freeRooms.size}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = c.text,
-                    )
-                }
-                items(freeRooms, key = { "free_${it.first}" }) { (roomName, bld) ->
-                    Surface(
-                        onClick = {
-                            val match = rooms.firstOrNull { it.name.equals(roomName, ignoreCase = true) }
-                            if (match != null) {
-                                filter = DirFilter.ROOMS
-                                selectedEntry = match
-                            }
+                        text = when {
+                            filter == DirFilter.FREE_ROOMS && !ready -> "Свободные кабинеты не подтверждены."
+                            filter == DirFilter.FREE_ROOMS -> "Нет подходящих кабинетов в опубликованных данных."
+                            schedule == null -> "Расписание ещё не загружено."
+                            else -> "Ничего не найдено. Попробуйте название группы, фамилию или номер аудитории."
                         },
-                        shape = RoundedCornerShape(18.dp),
-                        color = c.surface,
-                        border = BorderStroke(1.dp, c.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(roomName, style = MaterialTheme.typography.titleMedium, color = c.text)
-                            Text(
-                                text = bld.ifEmpty { "корпус не указан" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (bld.isNotEmpty()) c.accent else c.textSecondary,
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            if (activeDetail != null) {
-                item(key = "dir_detail") {
-                    DirectoryDetailCard(
-                        entry = activeDetail,
-                        bells = schedule?.bells ?: Parser.defaultBells,
-                        onClose = {
-                            selectedEntry = null
-                            if (query == initialQuery && initialQuery.isNotEmpty()) query = ""
-                            onClearInitialQuery()
-                        },
-                        onJumpToGroup = onJumpToGroup,
+                        style = MaterialTheme.typography.bodyMedium, color = c.textSecondary,
+                        modifier = Modifier.padding(18.dp),
                     )
-                }
-            }
-
-            if (filteredTeachers.isNotEmpty()) {
-                item(key = "teachers_title") {
-                    Text(
-                        text = "Преподаватели (${filteredTeachers.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = c.text,
-                    )
-                }
-                items(filteredTeachers, key = { it.id }) { t ->
-                    DirectoryEntryRow(
-                        entry = t,
-                        isSelected = activeDetail?.id == t.id,
-                        onClick = { selectedEntry = t },
-                    )
-                }
-            }
-
-            if (filteredRooms.isNotEmpty()) {
-                item(key = "rooms_title") {
-                    Text(
-                        text = "Аудитории (${filteredRooms.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = c.text,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-                items(filteredRooms, key = { it.id }) { r ->
-                    DirectoryEntryRow(
-                        entry = r,
-                        isSelected = activeDetail?.id == r.id,
-                        onClick = { selectedEntry = r },
-                    )
-                }
-            }
-
-            if (filteredTeachers.isEmpty() && filteredRooms.isEmpty()) {
-                item(key = "dir_empty") {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = c.surface,
-                        border = BorderStroke(1.dp, c.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "Ничего не найдено. Попробуйте только фамилию или номер аудитории.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = c.textSecondary,
-                            modifier = Modifier.padding(24.dp),
-                        )
-                    }
                 }
             }
         }
@@ -2023,6 +1930,7 @@ private fun DirectoryEntryRow(
     entry: DirectoryEntry,
     isSelected: Boolean,
     onClick: () -> Unit,
+    availability: String = "",
 ) {
     val c = LocalKgkColors.current
     val pairsText = entry.slots
@@ -2058,12 +1966,17 @@ private fun DirectoryEntryRow(
             Column(Modifier.weight(1f)) {
                 Text(entry.name, style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp), color = c.text)
                 Text(
-                    text = "${if (entry.isTeacher) "Пары" else "Занята на парах"}: $pairsText",
+                    text = if (entry.isTeacher) "Обычные пары: " + pairsText.ifEmpty { "нет записей" }
+                    else listOf(entry.building.ifBlank { "Корпус не подтверждён" }, "Обычные пары: " + pairsText.ifEmpty { "нет записей" }).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = c.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!entry.isTeacher && availability.isNotBlank()) {
+                    Text("Сейчас: " + availability, style = MaterialTheme.typography.bodySmall,
+                        color = c.accent)
+                }
             }
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
@@ -2079,6 +1992,8 @@ private fun DirectoryEntryRow(
 private fun DirectoryDetailCard(
     entry: DirectoryEntry,
     bells: List<BellPeriod>,
+    availability: String,
+    sessionLines: List<String>,
     onClose: () -> Unit,
     onJumpToGroup: (String) -> Unit,
 ) {
@@ -2097,7 +2012,7 @@ private fun DirectoryDetailCard(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = if (entry.isTeacher) "Преподаватель" else "Аудитория",
+                        text = if (entry.isTeacher) "Преподаватель" else "Аудитория · " + entry.building.ifBlank { "корпус не подтверждён" },
                         style = MaterialTheme.typography.labelMedium,
                         color = c.accent,
                     )
@@ -2125,11 +2040,19 @@ private fun DirectoryDetailCard(
                 }
             }
 
+            if (availability.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(availability, style = MaterialTheme.typography.bodyMedium, color = c.accent)
+            }
+            sessionLines.forEach { line ->
+                Spacer(Modifier.height(6.dp))
+                Text(line, style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+            }
             Spacer(Modifier.height(12.dp))
             HorizontalDivider(thickness = 1.dp, color = c.border)
 
             val byPair = entry.slots.groupBy { it.pairNumber }
-            val periods = bells.ifEmpty { Parser.defaultBells }
+            val periods = bells
             periods.forEach { bell ->
                 val matches = byPair[bell.pairNumber].orEmpty()
                 Row(
@@ -2153,7 +2076,7 @@ private fun DirectoryDetailCard(
 
                     if (matches.isEmpty()) {
                         Text(
-                            text = "Нет записи о паре",
+                            text = "Нет обычной пары в таблице",
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.textSecondary,
                             modifier = Modifier.alpha(0.65f),

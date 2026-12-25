@@ -8,11 +8,29 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "ru.kumgk.schedule"
+        applicationId = "ru.kumgk.schedule.next"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "2.4"
+        versionCode = 7
+        versionName = "2.5"
+    }
+
+    // Stable release keys are provisioned privately; do not generate or commit a new key in CI.
+    val releaseSigning = listOf("KGK_KEYSTORE_FILE", "KGK_KEYSTORE_PASSWORD", "KGK_KEY_ALIAS", "KGK_KEY_PASSWORD")
+        .associateWith { System.getenv(it)?.takeIf(String::isNotBlank) }
+    require(releaseSigning.values.all { it == null } || releaseSigning.values.none { it == null }) {
+        "Configure all four KGK signing variables together"
+    }
+    if (releaseSigning.values.none { it == null }) {
+        signingConfigs {
+            create("kgkStable") {
+                storeFile = file(releaseSigning.getValue("KGK_KEYSTORE_FILE")!!)
+                storePassword = releaseSigning.getValue("KGK_KEYSTORE_PASSWORD")
+                keyAlias = releaseSigning.getValue("KGK_KEY_ALIAS")
+                keyPassword = releaseSigning.getValue("KGK_KEY_PASSWORD")
+            }
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("kgkStable")
     }
 
     buildFeatures {

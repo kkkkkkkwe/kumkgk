@@ -90,7 +90,8 @@ object ScheduleNotifier {
             prefs.getString("group", null)?.takeIf { it.isNotBlank() }
                 ?: schedule.groups.keys.firstOrNull().orEmpty()
         }
-        if (entity.isBlank() || (role == UserRole.STUDENT && !schedule.groups.containsKey(entity))) return
+        if (!NativeInsights.canTrack(schedule, entity, role, System.currentTimeMillis(), System.currentTimeMillis(), false)) return
+        if (schedule.date?.isBefore(java.time.LocalDate.now(Parser.collegeZone)) != false) return
 
         val slots = if (role == UserRole.TEACHER) {
             ScheduleHelpers.buildTeacherSlots(schedule, entity)
