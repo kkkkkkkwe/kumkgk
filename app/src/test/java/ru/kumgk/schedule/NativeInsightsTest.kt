@@ -77,4 +77,20 @@ class NativeInsightsTest {
         assertEquals(date,e.date);assertEquals(540,e.start);assertNull(e.end);assertEquals("Ауд. 44",e.room);assertEquals("Корпус 2",e.building)
         assertTrue(runCatching{NativeInsights.parseSession(html.replace("<td>Экзамен ауд. 44 корп. 2 в 9:00</td>",""),now)}.isFailure)
     }
+
+    @Test fun ambiguousOrShiftedCellsNeverCertifyVacancy() {
+        val head="<p>26 декабря 2026 г.</p><table><tr><td>Группа</td><td>1 пара</td><td>2 пара</td></tr><tr><td>Время</td><td>9:00–10:00</td><td>11:00–12:00</td></tr>"
+        val lesson="<tr><td>$group</td><td>Физика ауд. 70 корп. 1</td><td>—</td></tr>"
+        val extras=listOf("<td>—</td><td>История ауд. 41 корп. 1<br>История ауд. 70 корп. 1</td>",
+            "<td>—</td><td>История ауд. 41 корп. 1</td><td>Практика ауд. 70 корп. 1</td>",
+            "<td colspan='2'>История ауд. 41 корп. 1</td><td>История ауд. 70 корп. 1</td>")
+        extras.forEach { raw ->
+            val s=Parser.parseDays(head+lesson+"<tr><td>2ГС-25</td>"+raw+"</tr></table>").single()
+            assertFalse(NativeInsights.canShowFreeRooms(s,now,now,false,session()))
+        }
+        val mixed=NativeInsights.parseSession("<table><tr><td>Группа</td><td>26.12.26</td></tr><tr><td>$group</td><td>Экзамен ауд.42 корп.1 и ауд.70 корп.1 в 11:00</td></tr></table>",now)
+        assertEquals("",mixed.events.single().room)
+        val guessed=slot(1,"Физика").copy(sourceBuilding="")
+        assertEquals("",NativeInsights.confirmedBuilding(ScheduleSnapshotStore.fromJson(ScheduleSnapshotStore.toJson(listOf(guessed)))!!.single()))
+    }
 }

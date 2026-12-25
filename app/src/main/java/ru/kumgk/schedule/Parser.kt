@@ -413,6 +413,9 @@ object Parser {
                 continue
             }
 
+            if (columnMetas.isNotEmpty() && cells.size != columnMetas.size + 1) incomplete = true
+            if (cells.any { c -> listOf("rowspan","colspan").any { c.hasAttr(it) && c.attr(it) != "1" } }) incomplete = true
+
             if (firstCellText.equals("Время", ignoreCase = true)) {
                 bells.clear()
                 val activeCols = if (columnMetas.isNotEmpty()) {
@@ -426,6 +429,7 @@ object Parser {
                     val cell = cells.getOrNull(meta.colIndex)
                     val lines = if (cell != null) extractLines(cell) else emptyList()
                     val (span, halves) = extractTimeRanges(lines.joinToString(" "))
+                    if (span.isEmpty()) incomplete = true
                     val fallback = if (meta.pairNumber > 0) {
                         defaultBells.firstOrNull { it.pairNumber == meta.pairNumber }
                     } else {
@@ -519,6 +523,9 @@ object Parser {
                     ?: if (teachers.isNotEmpty()) "Занятие" else rawJoined
                 val details = textFragments.drop(1)
                 val corpora = NativeInsights.publishedBuilding(rawJoined)
+                val distinctRooms = (audRe.findAll(rawJoined).map { NativeInsights.roomKey(it.groupValues[1]) }.toList() +
+                    specialRoomRe.findAll(rawJoined).map { NativeInsights.roomKey(it.groupValues[1]) }.toList()).distinct()
+                val ambiguousRoom = distinctRooms.size > 1 || buildingRe.findAll(rawJoined).map { it.groupValues[1] }.distinct().count() > 1
                 val combinedRawRoom = rawRoom.ifEmpty {
                     listOf(room, building).filter { it.isNotEmpty() }.joinToString(" · ")
                 }
@@ -538,6 +545,7 @@ object Parser {
                         isCustomTime = isCustomTime,
                         label = slotLabel,
                         sourceBuilding = if (corpora == building) null else corpora,
+                        sourceIncomplete = ambiguousRoom,
                     ),
                 )
             }
@@ -1038,7 +1046,7 @@ object ScheduleSnapshotStore {
 
     fun slotsFingerprint(slots: List<LessonSlot>): String {
         return slots.joinToString(";;") { s ->
-            val bld = ScheduleHelpers.inferBuilding(s.room.ifEmpty { s.rawRoom }, s.building)
+            val bld = NativeInsights.confirmedBuilding(s)
             listOf(
                 s.pairNumber.toString(),
                 if (s.isEmpty) "1" else "0",
@@ -1062,7 +1070,9 @@ object ScheduleSnapshotStore {
             obj.put("ti", s.title)
             obj.put("r", s.room)
             obj.put("rr", s.rawRoom)
-            obj.put("b", ScheduleHelpers.inferBuilding(s.room.ifEmpty { s.rawRoom }, s.building))
+            obj.put("b", s.building)
+            obj.put("sb", s.sourceBuilding ?: org.json.JSONObject.NULL)
+            obj.put("partial", s.sourceIncomplete)
             obj.put("e", s.isEmpty)
             obj.put("tc", org.json.JSONArray(s.teachers))
             obj.put("gr", org.json.JSONArray(s.groups))
@@ -1097,6 +1107,8 @@ object ScheduleSnapshotStore {
                         isCustomTime = false,
                         label = obj.optString("l", ""),
                         groups = groups,
+                        sourceBuilding = if (obj.isNull("sb")) null else obj.optString("sb"),
+                        sourceIncomplete = obj.optBoolean("partial", false),
                     ),
                 )
             }
@@ -1167,10 +1179,10 @@ object ScheduleSnapshotStore {
                     badges.add("Смена кабинета")
                     parts.add("Кабинет: ${prevRoom.ifEmpty { "—" }} → ${currRoom.ifEmpty { "—" }}")
                 }
-                if (NativeInsights.buildingKey(prev.building) != NativeInsights.buildingKey(curr.building) &&
+                if (NativeInsights.buildingKey(NativeInsights.confirmedBuilding(prev)) != NativeInsights.buildingKey(NativeInsights.confirmedBuilding(curr)) &&
                     "Смена кабинета" !in badges) {
                     badges.add("Смена корпуса")
-                    parts.add("Корпус: ${prev.building.ifEmpty { "—" }} → ${curr.building.ifEmpty { "—" }}")
+                    parts.add("Корпус: ${NativeInsights.confirmedBuilding(prev).ifEmpty { "—" }} → ${NativeInsights.confirmedBuilding(curr).ifEmpty { "—" }}")
                 }
                 if (prev.timeSpan != curr.timeSpan) {
                     badges.add("Новое время")
@@ -1235,9 +1247,9 @@ object ScheduleSnapshotStore {
         val prefs = ctx.getSharedPreferences(PREF_DIFFS, android.content.Context.MODE_PRIVATE)
         val snapKey = "${dateKey}_${role.name}_$entity"
         // Keep old snapshots, but don't treat pre-v2 incomplete/cached rows as verified baselines.
-        val currJsonKey = "curr_verified2_$snapKey"
-        val prevJsonKey = "prev_verified2_$snapKey"
-        val dismissedKey = "dis_verified2_$snapKey"
+        val currJsonKey = "curr_verified3_$snapKey"
+        val prevJsonKey = "prev_verified3_$snapKey"
+        val dismissedKey = "dis_verified3_$snapKey"
 
         val oldCurr = fromJson(prefs.getString(currJsonKey, null))
         val newJson = toJson(slots)
@@ -1272,7 +1284,7 @@ object ScheduleSnapshotStore {
     fun dismissDiff(ctx: android.content.Context, dateKey: String, role: UserRole, entity: String) {
         if (entity.isBlank()) return
         val prefs = ctx.getSharedPreferences(PREF_DIFFS, android.content.Context.MODE_PRIVATE)
-        prefs.edit().putBoolean("dis_verified2_${dateKey}_${role.name}_$entity", true).apply()
+        prefs.edit().putBoolean("dis_verified3_${dateKey}_${role.name}_$entity", true).apply()
     }
 }
 

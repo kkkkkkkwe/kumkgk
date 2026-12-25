@@ -194,7 +194,10 @@ object NativeInsights {
                     if (date!=null && raw.isNotBlank() && !Regex("[-–—]+").matches(raw)) {
                         val loc=location.find(raw)
                         val named=namedLocation.find(raw)
-                        val room = loc?.groupValues?.get(1)?.let { "Ауд. $it" } ?: named?.value.orEmpty()
+                        val roomTokens = (location.findAll(raw).map { roomKey(it.groupValues[1]) }.toList() +
+                            namedLocation.findAll(raw).map { roomKey(it.value) }.toList()).distinct()
+                        // Session record still displays title, but unknown room prevents any certainty about vacancies.
+                        val room = if (roomTokens.size > 1) "" else loc?.groupValues?.get(1)?.let { "Ауд. $it" } ?: named?.value.orEmpty()
                         val building=publishedBuilding(raw)
                         val c=clock.find(raw)
                         val start=if(c!=null) minutes(c.groupValues[1].ifBlank { c.groupValues[2] }) else if(raw.contains("консультаци",true)) consult else exam
