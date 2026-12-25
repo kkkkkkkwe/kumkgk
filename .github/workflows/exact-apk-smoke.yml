@@ -74,11 +74,26 @@ jobs:
           set -euo pipefail
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
-          echo no | avdmanager create avd --force --name kgk-ci --package "system-images;android-34;google_apis;x86_64"
+          export HOME="$RUNNER_TEMP/kgk-test-home"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_SDK_HOME="$HOME"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | timeout 90 avdmanager create avd --force --name kgk-ci --package "system-images;android-34;google_apis;x86_64" --path "$ANDROID_AVD_HOME/kgk-ci.avd" --device pixel_2 > /tmp/avd.log 2>&1
+          cat /tmp/avd.log
+          test -f "$ANDROID_AVD_HOME/kgk-ci.avd/config.ini"
+          if [ ! -f "$ANDROID_AVD_HOME/kgk-ci.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\npath.rel=avd/kgk-ci.avd\ntarget=android-34\n' "$ANDROID_AVD_HOME/kgk-ci.avd" > "$ANDROID_AVD_HOME/kgk-ci.ini"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx kgk-ci
           "$ANDROID_HOME/emulator/emulator" -avd kgk-ci -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim > /tmp/emu.log 2>&1 &
-          trap 'adb emu kill || true' EXIT
-          timeout 300 adb wait-for-device
-          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          emupid=$!
+          trap 'adb emu kill || true; cat /tmp/emu.log | tail -n 40 || true' EXIT
+          sleep 5
+          kill -0 "$emupid"
+          timeout 180 adb wait-for-device
+          timeout 180 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
           adb shell input keyevent 82
           curl -fLSs --retry 2 https://github.com/kkkkkkkwe/kumkgk/releases/download/v1.0.10/KumGK.apk -o /tmp/KGk-legacy.apk
           echo "c02cece0a9d0f72544a842f0b3bd615c2d91558082df4087b48f0569b1f65404  /tmp/KGk-legacy.apk" | sha256sum -c
@@ -107,4 +122,5 @@ jobs:
             /tmp/kgk-smoke.png
             /tmp/kgk-smoke.xml
             /tmp/emu.log
+            /tmp/avd.log
           if-no-files-found: warn
