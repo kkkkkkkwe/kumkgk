@@ -11,8 +11,8 @@ android {
         applicationId = "ru.kumgk.schedule.next"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "2.5"
+        versionCode = 8
+        versionName = "2.5.1"
     }
 
     // Stable release keys are provisioned privately; do not generate or commit a new key in CI.

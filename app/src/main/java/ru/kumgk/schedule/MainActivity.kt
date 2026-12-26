@@ -210,6 +210,7 @@ fun KgkApp(ctx: Context) {
     var sessionLoading by remember { mutableStateOf(false) }
     var sessionGeneration by remember { mutableIntStateOf(0) }
     var selectedDate by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var explicitDateScope by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
 
     var activeTab by remember { mutableStateOf(AppTab.SCHEDULE) }
     var loading by remember { mutableStateOf(false) }
@@ -225,9 +226,33 @@ fun KgkApp(ctx: Context) {
     var directoryFilter by remember { mutableStateOf(DirFilter.ALL) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val collegeToday = java.time.Instant.ofEpochMilli(nowMillis).atZone(Parser.collegeZone).toLocalDate()
-    val chosenDate = selectedDate?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: collegeToday
-    val availableDates = remember(publication, sessionPublication, collegeToday, chosenDate) {
-        (publication.mapNotNull { it.date } + sessionPublication?.events.orEmpty().map { it.date } + collegeToday + chosenDate).distinct().sorted()
+    val allGroupNames = remember(publication, sessionPublication) {
+        (publication.flatMap { it.groups.keys } + sessionPublication?.groups.orEmpty()).distinct().sorted()
+    }
+    val activeGroupName = remember(selectedGroup, allGroupNames) { selectedGroup ?: allGroupNames.firstOrNull() }
+    val globalCalendar = activeTab == AppTab.GROUPS || activeTab == AppTab.DIRECTORY
+    val dateScope = if (globalCalendar) "directory" else if (userRole == UserRole.STUDENT) "student:" + selectedGroup.orEmpty()
+        else "teacher:" + (selectedTeacher ?: teacherSession).orEmpty()
+    val requestedDate = selectedDate?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+    val calendarSelection = remember(publication, sessionPublication, collegeToday, userRole, selectedGroup,
+        requestedDate, explicitDateScope, dateScope, globalCalendar) {
+        NativeInsights.calendarSelection(userRole, selectedGroup, requestedDate, explicitDateScope == dateScope,
+            collegeToday, publication, sessionPublication, globalSessionDates=globalCalendar)
+    }
+    val chosenDate = calendarSelection.chosenDate
+    val availableDates = calendarSelection.availableDates
+    // Drop a previous profile's automatic session-only choice. Explicit taps in the current
+    // profile (for example an unpublished weekday in the weekly view) remain navigable.
+    val hasCalendarPublication = publication.isNotEmpty() || sessionPublication != null
+    LaunchedEffect(requestedDate, chosenDate, dateScope, hasCalendarPublication) {
+        if (hasCalendarPublication && requestedDate != null && requestedDate != chosenDate && selectedDate == requestedDate.toString()) {
+            selectedDate = null
+            explicitDateScope = null
+        }
+    }
+    fun openCalendarDate(date: String) {
+        selectedDate = date
+        explicitDateScope = dateScope
     }
     val schedule = remember(publication, sessionPublication, chosenDate) {
         publication.firstOrNull { it.date == chosenDate } ?: if (publication.isEmpty() && sessionPublication == null) null else Schedule(chosenDate,
@@ -327,10 +352,12 @@ fun KgkApp(ctx: Context) {
                 showTeacherLoginDialog = true
                 return
             }
+            if (userRole != UserRole.TEACHER || selectedTeacher != verified) explicitDateScope = null
             selectedTeacher = verified
             userRole = UserRole.TEACHER
             prefs.edit().putString("teacher", verified).putString("role", UserRole.TEACHER.name).apply()
         } else {
+            if (userRole != UserRole.STUDENT) explicitDateScope = null
             userRole = UserRole.STUDENT
             prefs.edit().putString("role", UserRole.STUDENT.name).apply()
         }
@@ -338,6 +365,7 @@ fun KgkApp(ctx: Context) {
     }
 
     fun selectGroup(group: String) {
+        if (group != activeGroupName || userRole != UserRole.STUDENT) explicitDateScope = null
         selectedGroup = group
         prefs.edit().putString("group", group).apply()
         ScheduleWidgetProvider.updateAllWidgets(ctx)
@@ -348,6 +376,7 @@ fun KgkApp(ctx: Context) {
             showTeacherLoginDialog = true
             return
         }
+        if (userRole != UserRole.TEACHER || selectedTeacher != teacher) explicitDateScope = null
         selectedTeacher = teacher
         userRole = UserRole.TEACHER
         prefs.edit().putString("teacher", teacher).putString("role", UserRole.TEACHER.name).apply()
@@ -513,12 +542,6 @@ fun KgkApp(ctx: Context) {
     ) {
         val c = LocalKgkColors.current
         val hasCustomBg = customBgBitmap != null
-        val allGroupNames = remember(publication, sessionPublication) {
-            (publication.flatMap { it.groups.keys } + sessionPublication?.groups.orEmpty()).distinct().sorted()
-        }
-        val activeGroupName = remember(selectedGroup, allGroupNames) {
-            selectedGroup ?: allGroupNames.firstOrNull()
-        }
         val isDefaultPreview = selectedGroup == null && activeGroupName != null
         val allTeachers = remember(schedule) {
             ScheduleHelpers.buildDirectoryIndex(schedule).first.map { it.name }
@@ -724,8 +747,8 @@ fun KgkApp(ctx: Context) {
                             }
                         }
 
-                        if (activeTab == AppTab.SCHEDULE) {
-                            CalendarRail(availableDates, chosenDate) { selectedDate = it }
+                        if (activeTab == AppTab.SCHEDULE || globalCalendar) {
+                            CalendarRail(availableDates, chosenDate) { openCalendarDate(it) }
                         }
                         if (loading && schedule != null) {
                             LinearProgressIndicator(
@@ -807,8 +830,8 @@ fun KgkApp(ctx: Context) {
                                 publication = publication,
                                 sessions = sessionPublication,
                                 sessionLoading = sessionLoading,
-                                onChooseDate = { selectedDate = it },
-                                onSwipeDay = { delta -> availableDates.getOrNull(availableDates.indexOf(chosenDate) + delta)?.let { selectedDate = it.toString() } },
+                                onChooseDate = { openCalendarDate(it) },
+                                onSwipeDay = { delta -> availableDates.getOrNull(availableDates.indexOf(chosenDate) + delta)?.let { openCalendarDate(it.toString()) } },
                             )
 
                             AppTab.GROUPS -> GroupsScreen(

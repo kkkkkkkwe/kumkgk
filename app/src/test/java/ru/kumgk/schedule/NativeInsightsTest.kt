@@ -100,4 +100,44 @@ class NativeInsightsTest {
         assertEquals(exam.date,NativeInsights.chooseGroupDate(exam.group,date,date,listOf(base()),sessions))
         assertEquals("unknown",NativeInsights.roomAvailability(base(),"70","1",now,now,false,sessions.copy(current=false)).kind)
     }
+
+    @Test fun calendarSessionDatesAreScopedButOrdinaryPublicationDatesRemainGlobal() {
+        val jan30=LocalDate.parse("2027-01-30")
+        val unrelated=listOf(jan30,jan30.plusWeeks(1),jan30.plusWeeks(2),jan30.plusWeeks(3))
+        val ordinary=base().copy(date=date.minusDays(1),groups=mapOf("2ГС-25" to base().groups.getValue("2ГС-25")))
+        val exam=SessionEvent(date,group,"ПМ.01","Ауд. 44","Корпус 2",540,null)
+        val session=SessionPublication(listOf(exam)+unrelated.map { exam.copy(date=it,group="2ГС-25") },setOf(group,"2ГС-25"),now)
+        val scope=NativeInsights.calendarSelection(UserRole.STUDENT,group,null,false,date,listOf(ordinary),session)
+        assertEquals(listOf(date.minusDays(1),date),scope.availableDates)
+        assertEquals(date,scope.chosenDate)
+        assertEquals(listOf(date.minusDays(1),date)+unrelated,
+            NativeInsights.calendarSelection(UserRole.STUDENT,"2ГС-25",jan30,false,date,listOf(ordinary),session).availableDates)
+        assertEquals(listOf(date.minusDays(1),date),
+            NativeInsights.calendarSelection(UserRole.TEACHER,group,null,false,date,listOf(ordinary),session).availableDates)
+        // No change in global search data or choice of an ordinary day belonging to another group.
+        assertEquals(date.minusDays(1),
+            NativeInsights.calendarSelection(UserRole.STUDENT,group,date.minusDays(1),false,date,listOf(ordinary),session).chosenDate)
+        val directory=NativeInsights.calendarSelection(UserRole.STUDENT,group,jan30,false,date,listOf(ordinary),session,globalSessionDates=true)
+        assertEquals(listOf(date.minusDays(1),date)+unrelated,directory.availableDates)
+        assertEquals(jan30,directory.chosenDate)
+        assertEquals(date,NativeInsights.calendarSelection(UserRole.STUDENT,group,directory.chosenDate,false,date,listOf(ordinary),session).chosenDate)
+        assertEquals(unrelated,session.events.filter { it.group=="2ГС-25" }.map { it.date })
+    }
+
+    @Test fun oldAutoSelectionClearsButExplicitUnpublishedWeekDateRemainsUsable() {
+        val future=date.plusWeeks(5)
+        val event=SessionEvent(future,"2ГС-25","Экзамен","44","2",540,null)
+        val session=SessionPublication(listOf(event),setOf("2ГС-25"),now)
+        val stale=NativeInsights.calendarSelection(UserRole.STUDENT,group,future,false,date,emptyList(),session)
+        assertEquals(date,stale.chosenDate)
+        assertEquals(listOf(date),stale.availableDates)
+        val explicit=NativeInsights.calendarSelection(UserRole.STUDENT,group,future,true,date,emptyList(),session)
+        assertEquals(future,explicit.chosenDate)
+        assertEquals(listOf(date,future),explicit.availableDates)
+        val switched=NativeInsights.calendarSelection(UserRole.STUDENT,"2ГС-25",future,false,date,emptyList(),session)
+        assertEquals(future,switched.chosenDate)
+        // Cached session entries remain navigable, but may only supply their own group's dates.
+        assertEquals(listOf(date,future),NativeInsights.calendarSelection(UserRole.STUDENT,"2ГС-25",null,false,date,emptyList(),session.copy(current=false)).availableDates)
+        assertEquals(listOf(date),NativeInsights.calendarSelection(UserRole.STUDENT,null,null,false,date,emptyList(),session).availableDates)
+    }
 }

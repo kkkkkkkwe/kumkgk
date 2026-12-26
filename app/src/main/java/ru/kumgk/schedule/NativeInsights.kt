@@ -134,6 +134,25 @@ object NativeInsights {
         return RoomAvailability("free-until","По расписанию свободна до "+time(next)+" · $remain мин",remain)
     }
 
+    data class CalendarSelection(val chosenDate:LocalDate, val availableDates:List<LocalDate>)
+
+    // Ordinary publication dates remain global so users may inspect a published day even if
+    // their group has no row. Session dates are evidence only for their own published group.
+    // A manually opened unpublished day remains accessible, but may not leak to a new profile.
+    fun calendarSelection(role:UserRole, group:String?, picked:LocalDate?, explicitForScope:Boolean,
+                          today:LocalDate, days:List<Schedule>, sessions:SessionPublication?,
+                          globalSessionDates:Boolean=false):CalendarSelection {
+        val ordinary = days.mapNotNull { it.date }
+        val groupSessions = when {
+            globalSessionDates -> sessions?.events.orEmpty().map { it.date }
+            role == UserRole.STUDENT && !group.isNullOrBlank() -> sessions?.events.orEmpty().filter { it.group == group }.map { it.date }
+            else -> emptyList()
+        }
+        val published = (ordinary + groupSessions + today).distinct()
+        val chosen = picked?.takeIf { explicitForScope || it in published } ?: today
+        return CalendarSelection(chosen,(published + chosen).distinct().sorted())
+    }
+
     fun chooseGroupDate(group:String, selected:LocalDate, today:LocalDate, days:List<Schedule>, sessions:SessionPublication?):LocalDate {
         val known = (days.filter { group in it.groups }.mapNotNull { it.date } +
             sessions?.events.orEmpty().filter { it.group == group }.map { it.date }).distinct().sorted()
